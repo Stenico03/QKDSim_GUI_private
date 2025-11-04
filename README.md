@@ -1,28 +1,29 @@
-# QKD Network Planner – struttura progetto
+# QKD Network Planner – project structure
 
-Questa repo contiene l'ultima generazione del simulatore; la struttura è stata riordinata
-per rendere più semplice individuare e modificare le funzionalità principali.
+This repository contains the latest generation of the simulator; the layout has been tidied up
+to make it easier to locate and change the core features.
 
-## Vista rapida delle directory
+## Quick directory tour
 
-- `src/` – codice dell'app web Next.js (UI, logica TypeScript e stili).
-  - `src/app/components/` contiene componenti di alto livello e i building block riutilizzabili in `src/app/components/ui/`.
-  - `src/app/lib/` racchiude gli helper per grafi, preset e modelli di key rate usati in produzione.
-- `python/rates/` – implementazioni in Python dei modelli BB84 / Twin‑Field e script ibridi.
-  Sono conservate come riferimento o per sperimentazioni offline.
-- `docs/` – documentazione funzionale, ad esempio le note sui modelli (`model-details.md`).
-- File di configurazione (`package.json`, `tailwind.config.ts`, `tsconfig.json`, …) restano nella radice.
+- `src/` – Next.js web‑app code (UI, TypeScript logic, styles).
+  - `src/app/components/` hosts page‑level components plus reusable building blocks in `src/app/components/ui/`.
+  - `src/app/lib/` packs the graph helpers, presets, and key‑rate models used in production.
+- `python/rates/` – Python implementations of the BB84 / Twin‑Field models and hybrid scripts,
+  kept as reference or for offline experiments.
+- `docs/` – functional documentation, e.g. the model notes (`model-details.md`).
+- Configuration files (`package.json`, `tailwind.config.ts`, `tsconfig.json`, …) stay in the repository root.
 
-## Come orientarsi nel codice
+## Finding your way through the code
 
-| Se serve… | Guarda in… | Dettagli |
+| Need… | Look in… | Details |
 | --- | --- | --- |
-| Componenti UI e pagine | `src/app/components/`, `src/app/page.tsx` | Tutto ciò che viene renderizzato nel browser |
-| Algoritmi per grafi, preset, key rate (TS) | `src/app/lib/` | Funzioni usate dall'app principale |
-| Modelli Python dei rate | `python/rates/` | Versioni originali in Python, non incluse nel bundle web |
-| Documentazione sui modelli | `docs/model-details.md` | Panoramica e formule |
-## Note operative
+| UI components and pages | `src/app/components/`, `src/app/page.tsx` | Everything rendered in the browser |
+| Graph algorithms, presets, key rates (TS) | `src/app/lib/` | Functions used by the main app |
+| Rate models in Python | `python/rates/` | Original Python versions, not bundled in the web build |
+| Model documentation | `docs/model-details.md` | Overview and formulas |
 
-1. Installa le dipendenze con `npm install`.
-2. Avvia l’app Start con `npm run dev` dalla radice.
-3. Gli script Python non sono collegati al build JS: eseguili con l’interprete standard se necessario.
+## Operational notes
+
+1. Install dependencies with `npm install`.
+2. Launch the app with `npm run dev` from the project root.
+3. Python scripts are not wired into the JS build; run them with the standard interpreter when needed.
