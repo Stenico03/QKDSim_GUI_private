@@ -52,6 +52,38 @@ function trimSegment(ax: number, ay: number, bx: number, by: number, margin: num
   };
 }
 
+function computeLabelPlacement(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  offset: number
+): { x: number; y: number; angle: number } {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const length = Math.hypot(dx, dy) || 1;
+  const midX = (ax + bx) / 2;
+  const midY = (ay + by) / 2;
+  const normalX = -dy / length;
+  const normalY = dx / length;
+  let angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+  let flip = false;
+  if (angle > 90) {
+    angle -= 180;
+    flip = true;
+  } else if (angle < -90) {
+    angle += 180;
+    flip = true;
+  }
+  const distance = offset;
+  const direction = flip ? -1 : 1;
+  return {
+    x: midX + normalX * distance * direction,
+    y: midY + normalY * distance * direction,
+    angle,
+  };
+}
+
 function projectPointOnSegment(
   ax: number,
   ay: number,
@@ -703,6 +735,13 @@ export function GraphCanvas({
               x: (segment.sx + segment.ex) / 2,
               y: (segment.sy + segment.ey) / 2,
             };
+            const labelPlacement = computeLabelPlacement(
+              segment.sx,
+              segment.sy,
+              segment.ex,
+              segment.ey,
+              EDGE_LABEL_OFFSET + 6
+            );
             const warning = tfWarnings.get(edge.id);
             const strokeWidth = isSelected ? 4 : highlighted ? 3.4 : 2.4;
             const dash = edge.failed ? "6 4" : undefined;
@@ -753,7 +792,14 @@ export function GraphCanvas({
                   }}
                 />
                 {showLengths && (
-                  <text x={mid.x} y={mid.y - EDGE_LABEL_OFFSET} className="text-[10px] fill-zinc-600 select-none" textAnchor="middle">
+                  <text
+                    x={0}
+                    y={0}
+                    transform={`translate(${labelPlacement.x} ${labelPlacement.y}) rotate(${labelPlacement.angle})`}
+                    className="text-[10px] fill-zinc-600 select-none pointer-events-none"
+                    textAnchor="middle"
+                    dominantBaseline="middle"
+                  >
                     {edge.channelLengthKm.toFixed(1)} km
                   </text>
                 )}

@@ -98,6 +98,7 @@ export default function Page() {
   const [rateInfoEdgeId, setRateInfoEdgeId] = useState<string | null>(null);
   type ExportedFigure = { pngUrl: string | null; svgUrl: string; width: number; height: number };
   type ReportPreviewFigure = { src: string; width: number; height: number };
+  type ExportSvgOptions = { scale?: number };
 
   const [reportOpen, setReportOpen] = useState(false);
   const [reportFigure, setReportFigure] = useState<ExportedFigure | null>(null);
@@ -157,7 +158,12 @@ export default function Page() {
 
 
   const exportSvgToPng = useCallback(
-    async (svg: SVGSVGElement, nodesForBounds: UINode[], edgesForBounds: UIEdge[]) => {
+    async (
+      svg: SVGSVGElement,
+      nodesForBounds: UINode[],
+      edgesForBounds: UIEdge[],
+      options?: ExportSvgOptions
+    ) => {
       try {
         const clone = svg.cloneNode(true) as SVGSVGElement;
         clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
@@ -239,6 +245,11 @@ export default function Page() {
         clone.setAttribute("viewBox", `${viewMinX} ${viewMinY} ${width} ${height}`);
         clone.setAttribute("width", `${width}`);
         clone.setAttribute("height", `${height}`);
+        const scale = (() => {
+          const value = options?.scale ?? 1;
+          if (!Number.isFinite(value)) return 1;
+          return Math.min(8, Math.max(0.5, value));
+        })();
 
         const serializer = new XMLSerializer();
         const svgString = serializer.serializeToString(clone);
@@ -268,8 +279,10 @@ export default function Page() {
           }
 
           const canvas = document.createElement("canvas");
-          canvas.width = Math.max(1, Math.round(width));
-          canvas.height = Math.max(1, Math.round(height));
+          const scaledWidth = Math.max(1, Math.round(width * scale));
+          const scaledHeight = Math.max(1, Math.round(height * scale));
+          canvas.width = scaledWidth;
+          canvas.height = scaledHeight;
           const ctx = canvas.getContext("2d");
           if (!ctx) {
             throw new Error("Canvas context unavailable");
@@ -281,8 +294,8 @@ export default function Page() {
           return {
             pngUrl: canvas.toDataURL("image/png"),
             svgUrl: svgDataUrl,
-            width: canvas.width,
-            height: canvas.height,
+            width,
+            height,
           } satisfies ExportedFigure;
         } catch (error) {
           console.warn("Failed to draw exported SVG onto canvas", error);
@@ -840,7 +853,6 @@ export default function Page() {
       return { rate, segments };
     };
 
-  const labelFor = (id: string) => ((nodeMap.get(id) as any)?.label as string) ?? id;
     const describeEdge = (edge: UIEdge | undefined) => {
       if (!edge) return "edge";
       if (edge.a.nodeId && edge.b.nodeId) return `${labelFor(edge.a.nodeId)} – ${labelFor(edge.b.nodeId)}`;
@@ -1053,7 +1065,7 @@ export default function Page() {
         limitingEdges,
       };
     });
-  }, [nodes, edges, demands, t, edgeRateMap, edgeMap]);
+  }, [nodes, edges, demands, t, edgeRateMap, edgeMap, labelFor, routingAware, tfWarnings, nodeMap]);
 
   // Build edge occupancy map from allocation in demandStats: which demand(s) occupy each edge
   const edgeOccupancy = useMemo(() => {
@@ -2352,9 +2364,9 @@ export default function Page() {
   );
 
   const reportModalData = useMemo(() => {
-    const figure = reportFigure?.pngUrl
+    const figure = reportFigure
       ? {
-          dataUrl: reportFigure.pngUrl,
+          dataUrl: reportFigure.pngUrl ?? reportFigure.svgUrl,
           width: reportFigure.width,
           height: reportFigure.height,
         }
@@ -2389,17 +2401,48 @@ export default function Page() {
   const handleOpenReport = useCallback(async () => {
     let figure: ExportedFigure | null = null;
     if (typeof window !== "undefined" && svgExportRef.current) {
-      figure = await exportSvgToPng(svgExportRef.current, nodes, edges);
+      figure = await exportSvgToPng(svgExportRef.current, nodes, edges, { scale: 3 });
     }
     setReportFigure(figure);
     setReportOpen(true);
-  }, [exportSvgToPng]);
+  }, [exportSvgToPng, nodes, edges]);
 
   const handleCloseReport = useCallback(() => {
     setReportOpen(false);
     setReportFigure(null);
   }, []);
 
+  const handleSaveFigure = useCallback(async () => {
+    if (typeof window === "undefined") return;
+    if (!svgExportRef.current) return;
+    const figure = await exportSvgToPng(svgExportRef.current, nodes, edges, { scale: 3 });
+    if (!figure) return;
+    const timestamp = new Date().toISOString().replace(/[:]/g, "-");
+    const baseRaw = activeNetworkName ?? "Network";
+    const sanitizedBase = baseRaw
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "");
+    const baseName = sanitizedBase.length > 0 ? sanitizedBase : "network";
+    const pngFilename = `${baseName}-figure-${timestamp}.png`;
+    if (figure.pngUrl) {
+      const link = document.createElement("a");
+      link.href = figure.pngUrl;
+      link.download = pngFilename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
+    const svgFilename = pngFilename.replace(/\.png$/i, ".svg");
+    const fallbackLink = document.createElement("a");
+    fallbackLink.href = figure.svgUrl;
+    fallbackLink.download = svgFilename;
+    document.body.appendChild(fallbackLink);
+    fallbackLink.click();
+    document.body.removeChild(fallbackLink);
+  }, [exportSvgToPng, nodes, edges, activeNetworkName]);
 
   const downloadNetworkData = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -2720,7 +2763,7 @@ export default function Page() {
                       <Label className="text-sm font-medium text-slate-700">Default demand volume</Label>
                       <HelpBadge tip="Magnitude assigned to new demands." />
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                       <Input
                         type="number"
                         min={0}
@@ -2730,7 +2773,7 @@ export default function Page() {
                           const next = parseOrDefault(e.target.value || "0", 0);
                           setDefaultVolume(fromUnitValue(Math.max(0, next), defaultVolumeUnit));
                         }}
-                        className="w-28 bg-white border border-slate-200 text-slate-700 text-right"
+                        className="w-24 bg-white border border-slate-200 text-slate-700 text-right"
                       />
                       <select
                         value={defaultVolumeUnit}
@@ -3072,6 +3115,25 @@ export default function Page() {
                       }}
                     >
                       Save
+                    </button>
+                    <button
+                      type="button"
+                      className="pointer-events-auto rounded-full bg-white border border-emerald-200 px-4 py-2 text-sm text-emerald-700 shadow-md hover:bg-emerald-50"
+                      title="Export the current network canvas as a high-resolution PNG"
+                      onClick={handleSaveFigure}
+                    >
+                      Save figure
+                    </button>
+                    <button
+                      type="button"
+                      className="pointer-events-auto rounded-full bg-white border border-emerald-200 px-4 py-2 text-sm text-emerald-700 shadow-md hover:bg-emerald-50"
+                      title="Save as custom preset"
+                      onClick={() => {
+                        setPresetName(nextPresetName());
+                        setPresetDialogOpen(true);
+                      }}
+                    >
+                      Save preset
                     </button>
                   </div>
                   {mode === "addDemand" && pendingDemandNodeId && (

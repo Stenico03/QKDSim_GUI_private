@@ -127,35 +127,44 @@ export function DemandsPanel({ demands, stats, selectedDemandId, nodeLabels, onS
                   Need: <b>{needLabel}</b>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <ActionWrap tip="Requested volume magnitude." badgePlacement="top-right">
-                  <NumericInput
-                    min={0}
-                    value={displayVolume}
-                    onChange={(v) => onVolumeChange(d.id, v, unit)}
-                    onFocus={(e) => {
-                      e.stopPropagation();
-                      handleFocus(e);
-                    }}
-                    className="w-20 bg-white border border-slate-200 text-slate-700 text-right"
-                  />
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                <ActionWrap tip="Requested volume magnitude." badgePlacement="top-right" className="w-auto">
+                  <div
+                    className="flex items-stretch overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <NumericInput
+                      min={0}
+                      value={displayVolume}
+                      onChange={(v) => onVolumeChange(d.id, v, unit)}
+                      onFocus={(e) => {
+                        e.stopPropagation();
+                        handleFocus(e);
+                      }}
+                      className="w-24 border-0 bg-transparent px-2 py-1 text-right text-sm text-slate-700 focus-visible:outline-none"
+                    />
+                    <div className="h-full w-px bg-slate-200" />
+                    <select
+                      value={unit}
+                      onChange={(event) => {
+                        event.stopPropagation();
+                        const nextUnit = event.target.value as VolumeUnit;
+                        const normalized = VOLUME_UNIT_FACTORS[nextUnit]
+                          ? d.volume / VOLUME_UNIT_FACTORS[nextUnit]
+                          : d.volume;
+                        onVolumeChange(d.id, normalized, nextUnit);
+                      }}
+                      onClick={(event) => event.stopPropagation()}
+                      className="border-0 bg-white px-2 py-1 text-xs text-slate-700 outline-none transition focus-visible:bg-emerald-50 focus-visible:text-emerald-700"
+                    >
+                      {VOLUME_UNITS.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </ActionWrap>
-                <select
-                  value={unit}
-                  onChange={(event) => {
-                    event.stopPropagation();
-                    const nextUnit = event.target.value as VolumeUnit;
-                    const normalized = VOLUME_UNIT_FACTORS[nextUnit] ? d.volume / VOLUME_UNIT_FACTORS[nextUnit] : d.volume;
-                    onVolumeChange(d.id, normalized, nextUnit);
-                  }}
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-emerald-300"
-                >
-                  {VOLUME_UNITS.map((option) => (
-                    <option key={option} value={option}>
-                      {option}
-                    </option>
-                  ))}
-                </select>
               </div>
               <button
                 type="button"

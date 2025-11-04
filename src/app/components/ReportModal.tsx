@@ -105,6 +105,28 @@ export function ReportModal({ data, previewFigure, defaultReportName, onClose }:
 
     let cursorY = marginY;
 
+    const sanitizeForPdf = (value: string): string => {
+      if (!value) return "";
+      const normalized = value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      return normalized
+        .replace(/\u2022/g, "-")
+        .replace(/\u2023/g, "-")
+        .replace(/\u25CF/g, "-")
+        .replace(/\u00B7/g, "-")
+        .replace(/[“”«»]/g, '"')
+        .replace(/[‘’‹›]/g, "'")
+        .replace(/\u2013|\u2014|\u2015/g, "-")
+        .replace(/\u2212/g, "-")
+        .replace(/\u2192/g, "->")
+        .replace(/\u2190/g, "<-")
+        .replace(/\u2194/g, "<->")
+        .replace(/\u2026/g, "...")
+        .replace(/\u00A0/g, " ")
+        .replace(/[^\x20-\x7E]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    };
+
     const ensureSpace = (height: number) => {
       if (cursorY + height > pageHeight - marginY) {
         doc.addPage();
@@ -122,16 +144,17 @@ export function ReportModal({ data, previewFigure, defaultReportName, onClose }:
       doc.setFont("helvetica", "bold");
       doc.setFontSize(size);
       doc.setTextColor(16, 95, 68);
-      doc.text(text, pageWidth / 2, cursorY, { align: "center" });
+      doc.text(sanitizeForPdf(text), pageWidth / 2, cursorY, { align: "center" });
       doc.setTextColor(28, 30, 33);
       cursorY += lineHeight * 2;
     };
 
     const addParagraph = (text: string) => {
-      const lines = doc.splitTextToSize(text, contentWidth);
+      const cleanText = sanitizeForPdf(text);
+      const lines = doc.splitTextToSize(cleanText, contentWidth);
       const height = lines.length * lineHeight + lineHeight / 2;
       ensureSpace(height);
-      doc.setFont("helvetica", "");
+      doc.setFont("helvetica", "normal");
       doc.setFontSize(11);
       doc.setTextColor(55, 65, 81);
       lines.forEach((line, idx) => {
@@ -144,10 +167,11 @@ export function ReportModal({ data, previewFigure, defaultReportName, onClose }:
     const addBulletList = (items: string[]) => {
       if (items.length === 0) return;
       items.forEach((item) => {
-        const lines = doc.splitTextToSize(`• ${item}`, contentWidth);
+        const safeItem = sanitizeForPdf(item);
+        const lines = doc.splitTextToSize(`- ${safeItem}`, contentWidth);
         const height = lines.length * lineHeight;
         ensureSpace(height);
-        doc.setFont("helvetica", "");
+        doc.setFont("helvetica", "normal");
         doc.setFontSize(10);
         doc.setTextColor(71, 85, 105);
         lines.forEach((line, idx) => {
@@ -163,7 +187,8 @@ export function ReportModal({ data, previewFigure, defaultReportName, onClose }:
       ensureSpace(lineHeight * 2.2);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(16);
-      doc.text(`${sectionNumber}. ${title}`, marginX, cursorY);
+      const safeTitle = sanitizeForPdf(title);
+      doc.text(`${sectionNumber}. ${safeTitle}`, marginX, cursorY);
       cursorY += lineHeight;
       doc.setDrawColor(180);
       doc.setLineWidth(0.5);
@@ -188,11 +213,12 @@ export function ReportModal({ data, previewFigure, defaultReportName, onClose }:
         cells: string[],
         { header = false, index = 0 }: { header?: boolean; index?: number } = {}
       ) => {
-        const fontStyle = header ? "bold" : "";
+        const fontStyle = header ? "bold" : "normal";
         doc.setFont("helvetica", fontStyle);
         doc.setFontSize(header ? 11 : 10);
-        const cellLines = cells.map((cell, idx) =>
-          doc.splitTextToSize(cell ?? "", Math.max(10, widths[idx] - 8))
+        const sanitizedCells = cells.map((cell) => sanitizeForPdf(cell ?? ""));
+        const cellLines = sanitizedCells.map((cell, idx) =>
+          doc.splitTextToSize(cell, Math.max(10, widths[idx] - 8))
         );
         const maxLines = Math.max(1, ...cellLines.map((lines) => lines.length));
         const basePadding = header ? 12 : 10;
@@ -233,23 +259,20 @@ export function ReportModal({ data, previewFigure, defaultReportName, onClose }:
 
     // Title page
     doc.setProperties({
-      title: reportTitle,
+      title: sanitizeForPdf(reportTitle),
       subject: "QKD network simulation summary",
       creator: "QKD-Tres",
     });
 
     addTitle(reportTitle, 22);
-    doc.setFont("helvetica", "");
+    doc.setFont("helvetica", "normal");
     doc.setFontSize(12);
-    doc.text(
-      `Generated on: ${data.summary.generatedAtLabel}`,
-      pageWidth / 2,
-      cursorY,
-      { align: "center" }
-    );
+    doc.text(sanitizeForPdf(`Generated on: ${data.summary.generatedAtLabel}`), pageWidth / 2, cursorY, {
+      align: "center",
+    });
     cursorY += lineHeight * 1.5;
     doc.text(
-      `Produced by QKD-Tres version ${data.summary.appVersion}`,
+      sanitizeForPdf(`Produced by QKD-Tres version ${data.summary.appVersion}`),
       pageWidth / 2,
       cursorY,
       { align: "center" }
@@ -271,7 +294,7 @@ export function ReportModal({ data, previewFigure, defaultReportName, onClose }:
       const pageNumber = doc.getNumberOfPages();
       cursorY = marginY;
       addSectionHeading(title, sectionNumber);
-      sections.push({ title, page: pageNumber });
+      sections.push({ title: sanitizeForPdf(title), page: pageNumber });
       builder();
     };
 
@@ -427,7 +450,7 @@ export function ReportModal({ data, previewFigure, defaultReportName, onClose }:
           [0.3, 0.7]
         );
       }
-      data.notes.forEach((note, idx) => addParagraph(`${idx + 1}. ${note}`));
+      data.notes.forEach((note, idx) => addParagraph(`${idx + 1}. ${sanitizeForPdf(note)}`));
     });
 
     // Populate Table of Contents
@@ -437,11 +460,12 @@ export function ReportModal({ data, previewFigure, defaultReportName, onClose }:
     doc.setFontSize(16);
     doc.text("Table of Contents", marginX, cursorY);
     cursorY += lineHeight * 1.5;
-    doc.setFont("helvetica", "");
+    doc.setFont("helvetica", "normal");
     doc.setFontSize(11);
     sections.forEach((section, index) => {
       ensureSpace(lineHeight * 1.2);
-      doc.text(`${index + 1}. ${section.title}`, marginX, cursorY);
+      const entryTitle = sanitizeForPdf(section.title);
+      doc.text(`${index + 1}. ${entryTitle}`, marginX, cursorY);
       doc.text(String(section.page), pageWidth - marginX, cursorY, {
         align: "right",
       });
