@@ -1,5 +1,5 @@
 import { DemandStats } from "../components/panels/DemandsPanel";
-import { SimulationResults, UIEdge, UIDemand, UINode } from "./graphTypes";
+import { SimulationResults, UIEdge, UIDemand, UINode, VolumeUnit, VOLUME_UNIT_FACTORS } from "./graphTypes";
 import { formatRate } from "./rates";
 
 const FALLBACK_APP_VERSION = "0.1.0";
@@ -147,6 +147,7 @@ export function buildReportData(params: {
   mcTrials: number;
   mcMaxK: number;
   defaultDemandVolume: number;
+  defaultDemandVolumeUnit: VolumeUnit;
 }): ReportData {
   const {
     nodes,
@@ -164,6 +165,7 @@ export function buildReportData(params: {
     mcTrials,
     mcMaxK,
     defaultDemandVolume,
+    defaultDemandVolumeUnit,
   } = params;
 
   const generatedAt = new Date();
@@ -217,6 +219,10 @@ export function buildReportData(params: {
     involvedNodeIds.add(demand.s);
     involvedNodeIds.add(demand.t);
 
+    const requestUnit = demand.volumeUnit ?? "bit/s";
+    const requestFactor = VOLUME_UNIT_FACTORS[requestUnit] ?? 1;
+    const requestedDisplay = requestFactor > 0 ? demand.volume / requestFactor : demand.volume;
+
     return {
       id: demand.id,
       sourceId: demand.s,
@@ -225,7 +231,7 @@ export function buildReportData(params: {
       target: labelFor(demand.t),
       requested: demand.volume,
       delivered,
-      requestedLabel: `${demand.volume.toFixed(1)} bit/s`,
+      requestedLabel: `${requestedDisplay.toFixed(2)} ${requestUnit}`,
       deliveredLabel: formatRate(delivered),
       satisfied,
       minCut,
@@ -243,7 +249,7 @@ export function buildReportData(params: {
 
   const nodeEntries: ReportNodeEntry[] = nodes.map((node) => ({
     id: node.id,
-    label: node.label,
+    label: labelFor(node.id),
     trust: node.trust === "T" ? "Trusted" : "Untrusted",
     position: `(${Math.round(node.x)}, ${Math.round(node.y)})`,
     involvedInDemands: involvedNodeIds.has(node.id),
@@ -359,7 +365,10 @@ export function buildReportData(params: {
     { label: "Total fiber length", value: `${summary.totalLengthKm.toFixed(2)} km` },
     { label: "Parallel links", value: String(summary.totalParallelLinks) },
     { label: "Routing awareness", value: routingAware ? "Enabled" : "Disabled" },
-    { label: "Default demand volume", value: `${defaultDemandVolume.toFixed(1)} bit/s` },
+    {
+      label: "Default demand volume",
+      value: `${(defaultDemandVolume / (VOLUME_UNIT_FACTORS[defaultDemandVolumeUnit] ?? 1)).toFixed(2)} ${defaultDemandVolumeUnit}`,
+    },
     { label: "Monte Carlo trials per K", value: String(mcTrials) },
     { label: "Monte Carlo max K", value: String(mcMaxK) },
   ];

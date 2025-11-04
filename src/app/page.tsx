@@ -17,7 +17,7 @@ import { SavedNetworksPanel } from "./components/panels/SavedNetworksPanel";
 import { KeyRateModal } from "./components/KeyRateModal";
 import { ReportModal } from "./components/ReportModal";
 import { HelpBadge, ActionWrap, HoverHelp } from "./components/ui/HelpBadge";
-import { Download, Upload, Settings as SettingsIcon, Undo2, Redo2 } from "lucide-react";
+import { Download, Upload, Settings as SettingsIcon, Undo2, Redo2, Trash2 } from "lucide-react";
 
 import {
   GraphMode,
@@ -26,6 +26,9 @@ import {
   UIDemand,
   SimulationResults,
   TrustLevel,
+  VolumeUnit,
+  VOLUME_UNIT_FACTORS,
+  VOLUME_UNITS,
 } from "./lib/graphTypes";
 import {
   createNode,
@@ -42,7 +45,7 @@ import {
   adjustEdgeProtocols,
 } from "./lib/graphUtils";
 import { maxEdgeDisjointPaths, findEdgeDisjointPaths, hasPath } from "./lib/graphAlgorithms";
-import { ringPreset, gridPreset, newEdgeId, newDemandId } from "./lib/presets";
+import { threeDisjointPreset, twinFieldPreset, hybridTfBb84Preset, newEdgeId, newDemandId } from "./lib/presets";
 import { formatRate, computeBb84RatePerLink, computeTfRatePerLink } from "./lib/rates";
 import { buildReportData } from "./lib/reportData";
 
@@ -52,6 +55,23 @@ function demandColor(index: number) {
   return `hsl(${(index * 137.508) % 360} 70% 45%)`;
 }
 
+function toUnitValue(bitsPerSecond: number, unit: VolumeUnit) {
+  const factor = VOLUME_UNIT_FACTORS[unit] ?? 1;
+  return bitsPerSecond / factor;
+}
+
+function fromUnitValue(value: number, unit: VolumeUnit) {
+  const factor = VOLUME_UNIT_FACTORS[unit] ?? 1;
+  return value * factor;
+}
+
+function normalizeDemands(list: UIDemand[]): UIDemand[] {
+  return list.map((demand) => ({
+    ...demand,
+    volumeUnit: demand.volumeUnit ?? "bit/s",
+  }));
+}
+
 export default function Page() {
   const [nodes, setNodes] = useState<UINode[]>([]);
   const [edges, setEdges] = useState<UIEdge[]>([]);
@@ -59,7 +79,8 @@ export default function Page() {
 
   const [mode, setMode] = useState<GraphMode>("move");
   const [t, setT] = useState(1);
-  const [defaultVolume, setDefaultVolume] = useState(100);
+  const [defaultVolume, setDefaultVolume] = useState(0.5 * VOLUME_UNIT_FACTORS["Mbit/s"]);
+  const [defaultVolumeUnit, setDefaultVolumeUnit] = useState<VolumeUnit>("Mbit/s");
   const [showLengths, setShowLengths] = useState(true);
   const [routingAware, setRoutingAware] = useState(true);
 
@@ -67,14 +88,19 @@ export default function Page() {
   const [pendingDemandNodeId, setPendingDemandNodeId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [multiSelectedNodeIds, setMultiSelectedNodeIds] = useState<string[]>([]);
+  const [multiSelectedEdgeIds, setMultiSelectedEdgeIds] = useState<string[]>([]);
 
   const [mcTrials, setMcTrials] = useState(200);
   const [mcMaxK, setMcMaxK] = useState(3);
   const [mcResults, setMcResults] = useState<SimulationResults>([]);
 
   const [rateInfoEdgeId, setRateInfoEdgeId] = useState<string | null>(null);
+  type ExportedFigure = { pngUrl: string | null; svgUrl: string; width: number; height: number };
+  type ReportPreviewFigure = { src: string; width: number; height: number };
+
   const [reportOpen, setReportOpen] = useState(false);
-  const [reportFigure, setReportFigure] = useState<{ dataUrl: string; width: number; height: number } | null>(null);
+  const [reportFigure, setReportFigure] = useState<ExportedFigure | null>(null);
   const [flashPathEdges, setFlashPathEdges] = useState<string[] | null>(null);
   const svgExportRef = useRef<SVGSVGElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -89,12 +115,28 @@ export default function Page() {
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
   const [savedList, setSavedList] = useState<SavedListItem[]>(collectSaved());
+  const [customPresets, setCustomPresets] = useState<CustomPreset[]>(collectCustomPresets());
+  const [presetDialogOpen, setPresetDialogOpen] = useState(false);
+  const [presetName, setPresetName] = useState("");
+  const [activeNetworkName, setActiveNetworkName] = useState<string | null>(null);
+  const [nextUpdatesHovered, setNextUpdatesHovered] = useState(false);
+  const nextUpdatesTimeout = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (nextUpdatesTimeout.current) {
+        window.clearTimeout(nextUpdatesTimeout.current);
+      }
+    },
+    []
+  );
+  const [nextUpdatesOpen, setNextUpdatesOpen] = useState(false);
 
   useEffect(() => {
-    const { nodes: presetNodes, edges: presetEdges, demands: presetDemands } = ringPreset(8, 200);
+    const { nodes: presetNodes, edges: presetEdges, demands: presetDemands } = threeDisjointPreset();
     setNodes(presetNodes);
     setEdges(presetEdges);
-    setDemands(presetDemands);
+    setDemands(normalizeDemands(presetDemands));
+    setActiveNetworkName(null);
   }, []);
 
   useEffect(() => {
@@ -111,89 +153,150 @@ export default function Page() {
   }, [mode]);
 
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
-  const nodeLabelMap = useMemo(() => new Map(nodes.map((n) => [n.id, (n as any).label as string])), [nodes]);
   const edgeMap = useMemo(() => new Map(edges.map((edge) => [edge.id, edge])), [edges]);
-  const labelFor = useCallback(
-    (id: string) => nodeLabelMap.get(id) ?? id,
-    [nodeLabelMap]
-  );
 
 
-  const exportSvgToPng = useCallback(async (svg: SVGSVGElement, nodesForBounds: UINode[], edgesForBounds: UIEdge[]) => {
-    try {
-      const clone = svg.cloneNode(true) as SVGSVGElement;
-      clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-
-      const cameraGroup = clone.querySelector('g');
-      if (cameraGroup) {
-        cameraGroup.setAttribute('transform', 'translate(0 0) scale(1)');
-      }
-
-      const points: { x: number; y: number }[] = [];
-      nodesForBounds.forEach((node) => {
-        points.push({ x: node.x, y: node.y });
-      });
-      edgesForBounds.forEach((edge) => {
-        points.push({ x: edge.a.x, y: edge.a.y });
-        points.push({ x: edge.b.x, y: edge.b.y });
-      });
-      if (points.length === 0) {
-        points.push({ x: 0, y: 0 });
-      }
-
-      const margin = 60;
-      let minX = Math.min(...points.map((p) => p.x));
-      let maxX = Math.max(...points.map((p) => p.x));
-      let minY = Math.min(...points.map((p) => p.y));
-      let maxY = Math.max(...points.map((p) => p.y));
-      if (!isFinite(minX) || !isFinite(maxX) || !isFinite(minY) || !isFinite(maxY)) {
-        minX = -margin;
-        minY = -margin;
-        maxX = margin;
-        maxY = margin;
-      }
-
-      const rawWidth = Math.max(1, maxX - minX);
-      const rawHeight = Math.max(1, maxY - minY);
-      const width = rawWidth + margin * 2;
-      const height = rawHeight + margin * 2;
-      const viewMinX = minX - margin;
-      const viewMinY = minY - margin;
-
-      clone.setAttribute('viewBox', `${viewMinX} ${viewMinY} ${width} ${height}`);
-      clone.setAttribute('width', `${width}`);
-      clone.setAttribute('height', `${height}`);
-
-      const serializer = new XMLSerializer();
-      const svgString = serializer.serializeToString(clone);
-      const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
+  const exportSvgToPng = useCallback(
+    async (svg: SVGSVGElement, nodesForBounds: UINode[], edgesForBounds: UIEdge[]) => {
       try {
-        const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const img = new Image();
-          img.onload = () => resolve(img);
-          img.onerror = () => reject(new Error('Unable to render SVG'));
-          img.src = url;
-        });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(width));
-        canvas.height = Math.max(1, Math.round(height));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          throw new Error('Canvas context unavailable');
+        const clone = svg.cloneNode(true) as SVGSVGElement;
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+
+        const cameraGroup = clone.querySelector("g");
+        if (cameraGroup) {
+          cameraGroup.setAttribute("transform", "translate(0 0) scale(1)");
         }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-        return { dataUrl: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height };
-      } finally {
-        URL.revokeObjectURL(url);
+
+        try {
+          const originals = svg.querySelectorAll("*");
+          const cloned = clone.querySelectorAll("*");
+          for (let i = 0; i < cloned.length; i++) {
+            const orig = originals[i] as Element | undefined;
+            const copy = cloned[i] as Element;
+            if (!orig) continue;
+            const style = window.getComputedStyle(orig);
+            const attributes: Array<[string, string | null]> = [
+              ["fill", style.fill],
+              ["stroke", style.stroke],
+              ["stroke-width", style.strokeWidth],
+              ["stroke-linecap", style.strokeLinecap],
+              ["stroke-linejoin", style.strokeLinejoin],
+              ["font-family", style.fontFamily],
+              ["font-size", style.fontSize],
+              ["font-weight", style.fontWeight],
+              ["color", style.color],
+            ];
+            attributes.forEach(([name, value]) => {
+              if (value && !copy.getAttribute(name)) {
+                copy.setAttribute(name, value);
+              }
+            });
+            const inlineStyle = style.cssText;
+            if (inlineStyle && inlineStyle.length > 0) {
+              copy.setAttribute("style", inlineStyle);
+            }
+            const passThrough = ["stop-color", "stop-opacity"] as const;
+            passThrough.forEach((attr) => {
+              const val = orig.getAttribute(attr);
+              if (val && !copy.getAttribute(attr)) {
+                copy.setAttribute(attr, val);
+              }
+            });
+          }
+        } catch (error) {
+          console.warn("Failed to inline styles for SVG export", error);
+        }
+
+        const points: { x: number; y: number }[] = [];
+        nodesForBounds.forEach((node) => points.push({ x: node.x, y: node.y }));
+        edgesForBounds.forEach((edge) => {
+          points.push({ x: edge.a.x, y: edge.a.y });
+          points.push({ x: edge.b.x, y: edge.b.y });
+        });
+        if (points.length === 0) {
+          points.push({ x: 0, y: 0 });
+        }
+
+        const margin = 60;
+        let minX = Math.min(...points.map((p) => p.x));
+        let maxX = Math.max(...points.map((p) => p.x));
+        let minY = Math.min(...points.map((p) => p.y));
+        let maxY = Math.max(...points.map((p) => p.y));
+        if (!isFinite(minX) || !isFinite(maxX) || !isFinite(minY) || !isFinite(maxY)) {
+          minX = -margin;
+          minY = -margin;
+          maxX = margin;
+          maxY = margin;
+        }
+
+        const rawWidth = Math.max(1, maxX - minX);
+        const rawHeight = Math.max(1, maxY - minY);
+        const width = rawWidth + margin * 2;
+        const height = rawHeight + margin * 2;
+        const viewMinX = minX - margin;
+        const viewMinY = minY - margin;
+
+        clone.setAttribute("viewBox", `${viewMinX} ${viewMinY} ${width} ${height}`);
+        clone.setAttribute("width", `${width}`);
+        clone.setAttribute("height", `${height}`);
+
+        const serializer = new XMLSerializer();
+        const svgString = serializer.serializeToString(clone);
+        const svgBase64 = window.btoa(
+          Array.from(new TextEncoder().encode(svgString))
+            .map((byte) => String.fromCharCode(byte))
+            .join("")
+        );
+        const svgDataUrl = `data:image/svg+xml;base64,${svgBase64}`;
+
+        const blob = new Blob([svgString], { type: "image/svg+xml;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+
+        try {
+          const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error("Unable to render SVG"));
+            img.src = url;
+          });
+          if (typeof (image as any).decode === "function") {
+            try {
+              await (image as any).decode();
+            } catch {
+              // ignore
+            }
+          }
+
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(width));
+          canvas.height = Math.max(1, Math.round(height));
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            throw new Error("Canvas context unavailable");
+          }
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+          return {
+            pngUrl: canvas.toDataURL("image/png"),
+            svgUrl: svgDataUrl,
+            width: canvas.width,
+            height: canvas.height,
+          } satisfies ExportedFigure;
+        } catch (error) {
+          console.warn("Failed to draw exported SVG onto canvas", error);
+          return { pngUrl: null, svgUrl: svgDataUrl, width, height } satisfies ExportedFigure;
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      } catch (error) {
+        console.warn("Failed to export network figure", error);
+        return null;
       }
-    } catch (error) {
-      console.warn('Failed to export network figure', error);
-      return null;
-    }
-  }, []);
+    },
+    []
+  );
   const nodeClassification = useMemo(() => {
     const map = new Map<string, { primary: string; base: string; combined: string }>();
     if (nodes.length === 0) return map;
@@ -212,10 +315,15 @@ export default function Page() {
       let counter = 1;
       sorted.forEach((node) => {
         if (map.has(node.id)) return;
+        const autoLabel = `${prefix}${counter++}`;
         const base = node.label ?? node.id;
-        const primary = `${prefix}${counter++}`;
-        const combined = primary === base ? base : `${primary} · ${base}`;
-        map.set(node.id, { primary, base, combined });
+        if (node.customLabel && base.trim().length > 0) {
+          const combined = autoLabel === base ? base : `${base} · ${autoLabel}`;
+          map.set(node.id, { primary: base, base: autoLabel, combined });
+        } else {
+          const combined = autoLabel === base ? autoLabel : `${autoLabel} · ${base}`;
+          map.set(node.id, { primary: autoLabel, base, combined });
+        }
       });
     };
 
@@ -240,6 +348,32 @@ export default function Page() {
     return map;
   }, [nodeClassification]);
 
+  const nodeLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    nodes.forEach((node) => {
+      const display = nodeCanvasLabelMap.get(node.id)?.primary ?? node.label ?? node.id;
+      map.set(node.id, display);
+    });
+    return map;
+  }, [nodes, nodeCanvasLabelMap]);
+
+  const labelFor = useCallback(
+    (id: string) => nodeLabelMap.get(id) ?? id,
+    [nodeLabelMap]
+  );
+
+  const nodesRef = useRef(nodes);
+  useEffect(() => {
+    nodesRef.current = nodes;
+  }, [nodes]);
+
+  const multiNodeSelectionSet = useMemo(() => new Set(multiSelectedNodeIds), [multiSelectedNodeIds]);
+  const multiEdgeSelectionSet = useMemo(() => new Set(multiSelectedEdgeIds), [multiSelectedEdgeIds]);
+
+  const defaultVolumeValue = useMemo(
+    () => toUnitValue(defaultVolume, defaultVolumeUnit),
+    [defaultVolume, defaultVolumeUnit]
+  );
 
 
   const pushHistory = useCallback(
@@ -247,9 +381,10 @@ export default function Page() {
       if (nextState.nodes === nodes && nextState.edges === edges && nextState.demands === demands) return;
       setHistory((prev) => [...prev.slice(-29), { nodes, edges, demands }]);
       if (clearFuture) setFuture([]);
+      const normalizedDemands = normalizeDemands(nextState.demands);
       setNodes(nextState.nodes);
       setEdges(nextState.edges);
-      setDemands(nextState.demands);
+      setDemands(normalizedDemands);
     },
     [nodes, edges, demands]
   );
@@ -258,11 +393,14 @@ export default function Page() {
     (edgeId: string | null) => {
       if (edgeId === null) {
         setSelectedEdgeId(null);
+        setMultiSelectedEdgeIds([]);
         return;
       }
       setSelectedNodeId(null);
+      setMultiSelectedNodeIds([]);
       setEdgesOpen(true);
       setSelectedEdgeId(edgeId);
+      setMultiSelectedEdgeIds([edgeId]);
     },
     []
   );
@@ -271,11 +409,36 @@ export default function Page() {
     (nodeId: string | null) => {
       if (nodeId === null) {
         setSelectedNodeId(null);
+        setMultiSelectedNodeIds([]);
         return;
       }
       setSelectedEdgeId(null);
+      setMultiSelectedEdgeIds([]);
       setNodesOpen(true);
       setSelectedNodeId(nodeId);
+      setMultiSelectedNodeIds([nodeId]);
+    },
+    []
+  );
+
+  const handleCanvasSelection = useCallback(
+    (selection: { nodes: string[]; edges: string[] }) => {
+      const uniqueNodes = Array.from(new Set(selection.nodes));
+      const uniqueEdges = Array.from(new Set(selection.edges));
+      setMultiSelectedNodeIds(uniqueNodes);
+      setMultiSelectedEdgeIds(uniqueEdges);
+      if (uniqueNodes.length === 1 && uniqueEdges.length === 0) {
+        setSelectedNodeId(uniqueNodes[0]);
+        setSelectedEdgeId(null);
+        setNodesOpen(true);
+      } else if (uniqueEdges.length === 1 && uniqueNodes.length === 0) {
+        setSelectedEdgeId(uniqueEdges[0]);
+        setSelectedNodeId(null);
+        setEdgesOpen(true);
+      } else {
+        setSelectedNodeId(null);
+        setSelectedEdgeId(null);
+      }
     },
     []
   );
@@ -287,7 +450,7 @@ export default function Page() {
       setFuture((f) => [...f, { nodes, edges, demands }]);
       setNodes(last.nodes);
       setEdges(last.edges);
-      setDemands(last.demands);
+      setDemands(normalizeDemands(last.demands));
       setSelectedDemandId((currentId) =>
         currentId && last.demands.some((d) => d.id === currentId) ? currentId : null
       );
@@ -301,6 +464,8 @@ export default function Page() {
         currentNode && last.nodes.some((node) => node.id === currentNode) ? currentNode : null
       );
       setPendingDemandNodeId(null);
+      setMultiSelectedNodeIds([]);
+      setMultiSelectedEdgeIds([]);
       return prev.slice(0, -1);
     });
   }, [nodes, edges, demands]);
@@ -312,7 +477,7 @@ export default function Page() {
       setHistory((h) => [...h, { nodes, edges, demands }]);
       setNodes(next.nodes);
       setEdges(next.edges);
-      setDemands(next.demands);
+      setDemands(normalizeDemands(next.demands));
       setSelectedDemandId((currentId) =>
         currentId && next.demands.some((d) => d.id === currentId) ? currentId : null
       );
@@ -326,6 +491,8 @@ export default function Page() {
         currentNode && next.nodes.some((node) => node.id === currentNode) ? currentNode : null
       );
       setPendingDemandNodeId(null);
+      setMultiSelectedNodeIds([]);
+      setMultiSelectedEdgeIds([]);
       return prev.slice(0, -1);
     });
   }, [nodes, edges, demands]);
@@ -366,6 +533,8 @@ export default function Page() {
     "inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white/90 text-slate-600 shadow-sm transition hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-white";
   const minimalIconButtonClass =
     "inline-flex h-8 w-8 items-center justify-center rounded-md p-1.5 text-slate-500 transition hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300";
+  const miniActionButtonClass =
+    "inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 py-1 text-xs font-medium text-emerald-700 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300";
 
   const tfPartnerData = useMemo(() => {
     const warnings = new Map<string, string>();
@@ -1067,7 +1236,7 @@ export default function Page() {
       return;
     }
     const ranked = pathEdgeIds
-      .map((p, originalIndex) => {
+      .map((p) => {
         const rates = p.map((eid) => {
           const e = edges.find((x) => x.id === eid);
           if (!e || !edgeHasBothNodes(e) || e.failed) return 0;
@@ -1085,23 +1254,22 @@ export default function Page() {
         });
         if (rates.length === 0 || rates.some((r) => r <= 0)) return null;
         const perLink = Math.min(...rates);
-        return { originalIndex, edgeIds: p, perLink };
+        return { edgeIds: p, perLink };
       })
       .filter((x) => x !== null)
-      .sort((a, b) => (b!.perLink - a!.perLink)) as { originalIndex: number; edgeIds: string[]; perLink: number }[];
+      .sort((a, b) => (b!.perLink - a!.perLink)) as { edgeIds: string[]; perLink: number }[];
 
     if (ranked.length <= 1) {
       window.alert("Only one path exists for this demand.");
       return;
     }
 
-  const currentOriginal = demand.selectedPathIndex ?? 0;
-    const currentRank = Math.max(0, ranked.findIndex((x) => x.originalIndex === currentOriginal));
-    const nextRank = (currentRank + 1) % ranked.length;
+    const currentRank = demand.selectedPathIndex ?? 0;
+    const nextRank = ranked.length > 0 ? (currentRank + 1) % ranked.length : 0;
     const next = ranked[nextRank];
 
     const updatedDemands = demands.map((d) =>
-      d.id === demandId ? { ...d, selectedPathIndex: next.originalIndex } : d
+      d.id === demandId ? { ...d, selectedPathIndex: nextRank } : d
     );
     pushHistory({ nodes, edges, demands: updatedDemands });
     setSelectedDemandId(demandId);
@@ -1155,9 +1323,25 @@ export default function Page() {
 
   const highlightEdges = useMemo(() => {
     const set = new Set(highlightContext.highlight);
+    multiEdgeSelectionSet.forEach((id) => set.add(id));
     if (selectedEdgeId) set.add(selectedEdgeId);
     return set;
-  }, [highlightContext.highlight, selectedEdgeId]);
+  }, [highlightContext.highlight, multiEdgeSelectionSet, selectedEdgeId]);
+
+  const animatedPathSegments = useMemo(() => {
+    if (!selectedDemandId) return [] as Array<{ x1: number; y1: number; x2: number; y2: number }>;
+    const stat = demandStats.find((item) => item.id === selectedDemandId);
+    if (!stat || !stat.route || stat.route.length === 0) return [] as Array<{ x1: number; y1: number; x2: number; y2: number }>;
+    const segments = stat.route
+      .map((segment) => {
+        const fromNode = nodeMap.get(segment.from);
+        const toNode = nodeMap.get(segment.to);
+        if (!fromNode || !toNode) return null;
+        return { x1: fromNode.x, y1: fromNode.y, x2: toNode.x, y2: toNode.y };
+      })
+      .filter((segment): segment is { x1: number; y1: number; x2: number; y2: number } => segment !== null);
+    return segments;
+  }, [selectedDemandId, demandStats, nodeMap]);
 
   function applyEdgesUpdate(updater: (prev: UIEdge[]) => UIEdge[]) {
     const nextEdges = updater(edges).map((edge) => syncEdgeWithNodes(edge, nodes));
@@ -1179,10 +1363,42 @@ export default function Page() {
   if (mode === "select") handleSelectNode(id);
   }
 
+  function handleMoveNodes(updates: Array<{ id: string; x: number; y: number }>) {
+    if (updates.length === 0) return;
+    setNodes((prevNodes) => {
+      const updateMap = new Map(updates.map((update) => [update.id, update]));
+      const nextNodes = prevNodes.map((node) => {
+        const update = updateMap.get(node.id);
+        return update ? { ...node, x: update.x, y: update.y } : node;
+      });
+      const attachmentThreshold = 20;
+      setEdges((prevEdges) =>
+        prevEdges.map((edge) => {
+          let updatedEdge: UIEdge = edge;
+          (["a", "b"] as const).forEach((key) => {
+            const endpoint = updatedEdge[key];
+            if (endpoint.nodeId) return;
+            for (const update of updates) {
+              const dx = update.x - endpoint.x;
+              const dy = update.y - endpoint.y;
+              if (Math.hypot(dx, dy) <= attachmentThreshold) {
+                updatedEdge = {
+                  ...updatedEdge,
+                  [key]: { nodeId: update.id, x: update.x, y: update.y },
+                } as UIEdge;
+                break;
+              }
+            }
+          });
+          return syncEdgeWithNodes(updatedEdge, nextNodes);
+        })
+      );
+      return nextNodes;
+    });
+  }
+
   function handleMoveNode(id: string, x: number, y: number) {
-    const nextNodes = nodes.map((node) => (node.id === id ? { ...node, x, y } : node));
-    setNodes(nextNodes);
-    setEdges((prevEdges) => prevEdges.map((edge) => syncEdgeWithNodes(edge, nextNodes)));
+    handleMoveNodes([{ id, x, y }]);
   }
 
   function handleDeleteNode(id: string) {
@@ -1195,6 +1411,8 @@ export default function Page() {
       filteredDemands
     );
     pushHistory({ nodes: renNodes, edges: renEdges, demands: renDemands });
+    setMultiSelectedNodeIds([]);
+    setMultiSelectedEdgeIds([]);
 
     if (selectedDemandId && !renDemands.some((d) => d.id === selectedDemandId)) {
       setSelectedDemandId(null);
@@ -1338,7 +1556,13 @@ export default function Page() {
         return;
       }
       const id = newDemandId(demands);
-      const newDemand: UIDemand = { id, s: pendingDemandNodeId, t: nodeId, volume: defaultVolume };
+      const newDemand: UIDemand = {
+        id,
+        s: pendingDemandNodeId,
+        t: nodeId,
+        volume: defaultVolume,
+        volumeUnit: defaultVolumeUnit,
+      };
       const nextDemands = [...demands, newDemand];
       pushHistory({ nodes, edges, demands: nextDemands });
       setSelectedDemandId(id);
@@ -1483,13 +1707,187 @@ export default function Page() {
     const nextEdges = edges.filter((edge) => edge.id !== edgeId);
     pushHistory({ nodes, edges: nextEdges, demands });
     if (rateInfoEdgeId === edgeId) setRateInfoEdgeId(null);
+    setMultiSelectedEdgeIds((prev) => prev.filter((id) => id !== edgeId));
   };
 
-  function loadPreset(name: "ring" | "grid") {
-    const preset = name === "ring" ? ringPreset(8, 200) : gridPreset(3, 4, 150);
+  const handleRemoveSelection = useCallback(() => {
+    if (multiSelectedNodeIds.length === 0 && multiSelectedEdgeIds.length === 0) return;
+    const nodesToRemove = new Set(multiSelectedNodeIds);
+    const edgesToRemove = new Set(multiSelectedEdgeIds);
+    const filteredNodes = nodes.filter((node) => !nodesToRemove.has(node.id));
+    let filteredEdges = edges.filter((edge) => !edgesToRemove.has(edge.id));
+    const rateAffected =
+      rateInfoEdgeId !== null &&
+      edges.some((edge) => {
+        if (edge.id !== rateInfoEdgeId) return false;
+        const nodeA = edge.a.nodeId ?? null;
+        const nodeB = edge.b.nodeId ?? null;
+        return (
+          edgesToRemove.has(edge.id) ||
+          (nodeA !== null && nodesToRemove.has(nodeA)) ||
+          (nodeB !== null && nodesToRemove.has(nodeB))
+        );
+      });
+    filteredEdges = filteredEdges.filter(
+      (edge) =>
+        (!edge.a.nodeId || !nodesToRemove.has(edge.a.nodeId)) &&
+        (!edge.b.nodeId || !nodesToRemove.has(edge.b.nodeId))
+    );
+    const filteredDemands = demands.filter(
+      (demand) => !nodesToRemove.has(demand.s) && !nodesToRemove.has(demand.t)
+    );
+    const { nodes: renNodes, edges: renEdges, demands: renDemands } = renumberGraph(
+      filteredNodes,
+      filteredEdges,
+      filteredDemands
+    );
+    pushHistory({ nodes: renNodes, edges: renEdges, demands: renDemands });
+    if (rateAffected) setRateInfoEdgeId(null);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setSelectedDemandId((current) =>
+      current && renDemands.some((demand) => demand.id === current) ? current : null
+    );
+    setPendingDemandNodeId(null);
+    setMultiSelectedNodeIds([]);
+    setMultiSelectedEdgeIds([]);
+  }, [
+    multiSelectedNodeIds,
+    multiSelectedEdgeIds,
+    nodes,
+    edges,
+    demands,
+    rateInfoEdgeId,
+    pushHistory,
+  ]);
+
+  const handleMoveEdgeEndpoint = useCallback(
+    (edgeId: string, endpoint: "a" | "b", x: number, y: number) => {
+      setEdges((prevEdges) =>
+        prevEdges.map((edge) => {
+          if (edge.id !== edgeId) return edge;
+          const updated = {
+            ...edge,
+            [endpoint]: { nodeId: null, x, y },
+          } as UIEdge;
+          return syncEdgeWithNodes(updated, nodesRef.current);
+        })
+      );
+    },
+    []
+  );
+
+  const handleAttachEdgeEndpoint = useCallback(
+    (
+      edgeId: string,
+      endpoint: "a" | "b",
+      { nodeId, x, y }: { nodeId: string | null; x: number; y: number }
+    ) => {
+      setEdges((prevEdges) =>
+        prevEdges.map((edge) => {
+          if (edge.id !== edgeId) return edge;
+          if (nodeId) {
+            const node = nodesRef.current.find((item) => item.id === nodeId);
+            const nx = node ? node.x : x;
+            const ny = node ? node.y : y;
+            const updated = {
+              ...edge,
+              [endpoint]: { nodeId, x: nx, y: ny },
+            } as UIEdge;
+            return syncEdgeWithNodes(updated, nodesRef.current);
+          }
+          const updated = {
+            ...edge,
+            [endpoint]: { nodeId: null, x, y },
+          } as UIEdge;
+          return syncEdgeWithNodes(updated, nodesRef.current);
+        })
+      );
+    },
+    []
+  );
+
+  const nextPresetName = useCallback(() => {
+    const existing = new Set(customPresets.map((preset) => preset.name));
+    let index = customPresets.length + 1;
+    let candidate = `Preset-${index}`;
+    while (existing.has(candidate)) {
+      index += 1;
+      candidate = `Preset-${index}`;
+    }
+    return candidate;
+  }, [customPresets]);
+
+  const handleSavePresetConfirm = useCallback(() => {
+    const name = (presetName || nextPresetName()).trim();
+    const nodesClone = JSON.parse(JSON.stringify(nodes)) as UINode[];
+    const edgesClone = JSON.parse(JSON.stringify(edges)) as UIEdge[];
+    const demandsClone = normalizeDemands(
+      JSON.parse(JSON.stringify(demands)) as UIDemand[]
+    );
+    const preset: CustomPreset = {
+      id: generatePresetId(),
+      name,
+      date: Date.now(),
+      nodes: nodesClone,
+      edges: edgesClone,
+      demands: demandsClone,
+    };
+    setCustomPresets((prev) => {
+      const updated = [...prev, preset].sort((a, b) => b.date - a.date);
+      persistCustomPresets(updated);
+      return updated;
+    });
+    setPresetDialogOpen(false);
+    setPresetName("");
+  }, [presetName, nextPresetName, nodes, edges, demands]);
+
+  const handleDeletePreset = useCallback((id: string) => {
+    setCustomPresets((prev) => {
+      const updated = prev.filter((preset) => preset.id !== id);
+      persistCustomPresets(updated);
+      return updated;
+    });
+  }, []);
+
+  const handleLoadPreset = useCallback(
+    (preset: CustomPreset) => {
+      const nodesClone = JSON.parse(JSON.stringify(preset.nodes)) as UINode[];
+      const edgesClone = JSON.parse(JSON.stringify(preset.edges)) as UIEdge[];
+      const demandsClone = normalizeDemands(
+        JSON.parse(JSON.stringify(preset.demands)) as UIDemand[]
+      );
+      pushHistory({ nodes: nodesClone, edges: edgesClone, demands: demandsClone });
+      setSelectedDemandId(null);
+      setMultiSelectedNodeIds([]);
+      setMultiSelectedEdgeIds([]);
+      setActiveNetworkName(null);
+      setCustomPresets((prev) => {
+        const updated = prev
+          .map((item) => (item.id === preset.id ? { ...item, date: Date.now() } : item))
+          .sort((a, b) => b.date - a.date);
+        persistCustomPresets(updated);
+        return updated;
+      });
+    },
+    [pushHistory]
+  );
+
+  function loadPreset(name: "threeDisjoint" | "twinField" | "hybridTfBb84") {
+    const preset =
+      name === "threeDisjoint"
+        ? threeDisjointPreset()
+        : name === "twinField"
+        ? twinFieldPreset()
+        : hybridTfBb84Preset();
     pushHistory({ nodes: preset.nodes, edges: preset.edges, demands: preset.demands });
     setSelectedDemandId(null);
     setPendingDemandNodeId(null);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setMultiSelectedNodeIds([]);
+    setMultiSelectedEdgeIds([]);
+    setActiveNetworkName(null);
   }
 
   function randomShortcutEdges() {
@@ -1531,11 +1929,14 @@ export default function Page() {
     }
   }
 
-  const handleDemandVolumeChange = (id: string, volume: number) => {
-    const current = demands.find((d) => d.id === id);
-    const clamped = Math.max(0, volume);
-    if (!current || current.volume === clamped) return;
-    const nextDemands = demands.map((d) => (d.id === id ? { ...d, volume: clamped } : d));
+  const handleDemandVolumeChange = (id: string, value: number, unit: VolumeUnit) => {
+    const current = demands.find((demand) => demand.id === id);
+    const clampedValue = Math.max(0, value);
+    const nextBits = fromUnitValue(clampedValue, unit);
+    if (!current || (current.volume === nextBits && current.volumeUnit === unit)) return;
+    const nextDemands = demands.map((d) =>
+      d.id === id ? { ...d, volume: nextBits, volumeUnit: unit } : d
+    );
     pushHistory({ nodes, edges, demands: nextDemands });
   };
 
@@ -1596,6 +1997,8 @@ export default function Page() {
   // Local storage helpers for snapshots
   type Snapshot = { name: string; date: number; nodes: UINode[]; edges: UIEdge[]; demands: UIDemand[]; favorite?: boolean };
   type SavedListItem = { id: string; name: string; date: number; nodesCount: number; edgesCount: number; demandsCount: number; favorite: boolean };
+  type CustomPreset = { id: string; name: string; date: number; nodes: UINode[]; edges: UIEdge[]; demands: UIDemand[] };
+  const CUSTOM_PRESETS_KEY = "qkd:custom-presets";
   function nextDefaultName() {
     const list = collectSaved();
     let idx = 1;
@@ -1647,12 +2050,56 @@ export default function Page() {
     });
     return items;
   }
+
+  function collectCustomPresets(): CustomPreset[] {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = localStorage.getItem(CUSTOM_PRESETS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map((item: any) => {
+          if (!item || typeof item !== "object") return null;
+          const nodes = Array.isArray(item.nodes) ? (item.nodes as UINode[]) : [];
+          const edges = Array.isArray(item.edges) ? (item.edges as UIEdge[]) : [];
+          const demands = Array.isArray(item.demands) ? normalizeDemands(item.demands as UIDemand[]) : [];
+          return {
+            id: typeof item.id === "string" ? item.id : generatePresetId(),
+            name: typeof item.name === "string" ? item.name : "Preset",
+            date: typeof item.date === "number" ? item.date : Date.now(),
+            nodes,
+            edges,
+            demands,
+          } as CustomPreset;
+        })
+        .filter((entry): entry is CustomPreset => entry !== null)
+        .sort((a, b) => b.date - a.date);
+    } catch (error) {
+      console.error("Failed to read presets", error);
+      return [];
+    }
+  }
+
+  function persistCustomPresets(list: CustomPreset[]) {
+    if (typeof window === "undefined") return;
+    try {
+      localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(list));
+    } catch (error) {
+      console.error("Failed to persist presets", error);
+    }
+  }
+
+  function generatePresetId() {
+    return `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  }
   function saveCurrent(name: string) {
     if (typeof window === "undefined") return;
     const snap: Snapshot = { name, date: Date.now(), nodes, edges, demands, favorite: false };
     const id = generateSnapshotId();
     persistSnapshot(id, snap);
     setSavedList(collectSaved());
+    setActiveNetworkName(name);
   }
   function resumeSaved(id: string) {
     const raw = typeof window !== "undefined" ? localStorage.getItem(id) : null;
@@ -1660,6 +2107,7 @@ export default function Page() {
     try {
       const data = JSON.parse(raw) as Snapshot;
       pushHistory({ nodes: data.nodes, edges: data.edges, demands: data.demands });
+      setActiveNetworkName(data.name);
     } catch {}
   }
   function deleteSaved(id: string) {
@@ -1881,6 +2329,7 @@ export default function Page() {
         mcTrials,
         mcMaxK,
         defaultDemandVolume: defaultVolume,
+        defaultDemandVolumeUnit: defaultVolumeUnit,
       }),
     [
       nodes,
@@ -1898,16 +2347,47 @@ export default function Page() {
       mcTrials,
       mcMaxK,
       defaultVolume,
+      defaultVolumeUnit,
     ]
   );
 
-  const reportModalData = useMemo(
-    () => ({ ...reportData, networkFigure: reportFigure ?? null }),
-    [reportData, reportFigure]
-  );
+  const reportModalData = useMemo(() => {
+    const figure = reportFigure?.pngUrl
+      ? {
+          dataUrl: reportFigure.pngUrl,
+          width: reportFigure.width,
+          height: reportFigure.height,
+        }
+      : null;
+    return { ...reportData, networkFigure: figure };
+  }, [reportData, reportFigure]);
+
+  const reportPreviewFigure = useMemo<ReportPreviewFigure | null>(() => {
+    if (!reportFigure) return null;
+    return {
+      src: reportFigure.pngUrl ?? reportFigure.svgUrl,
+      width: reportFigure.width,
+      height: reportFigure.height,
+    };
+  }, [reportFigure]);
+
+  const reportDefaultName = useMemo(() => {
+    const activeMatch = activeNetworkName?.match(/^Network-(\d+)$/i);
+    if (activeMatch) {
+      return `Report Network-${activeMatch[1]}`;
+    }
+    const taken = new Set<number>();
+    savedList.forEach((item) => {
+      const match = item.name.match(/^Network-(\d+)$/i);
+      if (match) taken.add(Number(match[1]));
+    });
+    let candidate = 1;
+    while (taken.has(candidate)) candidate += 1;
+    return `Report Network-${candidate}`;
+  }, [activeNetworkName, savedList]);
 
   const handleOpenReport = useCallback(async () => {
-    let figure: { dataUrl: string; width: number; height: number } | null = null;
+    let figure: ExportedFigure | null = null;
     if (typeof window !== "undefined" && svgExportRef.current) {
       figure = await exportSvgToPng(svgExportRef.current, nodes, edges);
     }
@@ -1942,6 +2422,7 @@ export default function Page() {
         name: "Network export",
         exportedAt: timestamp,
         defaultVolume,
+        defaultVolumeUnit,
         t,
         routingAware,
         monteCarlo: { trials: mcTrials, maxK: mcMaxK },
@@ -1960,7 +2441,7 @@ export default function Page() {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-  }, [nodes, edges, demands, defaultVolume, t, routingAware, mcTrials, mcMaxK]);
+  }, [nodes, edges, demands, defaultVolume, defaultVolumeUnit, t, routingAware, mcTrials, mcMaxK]);
 
   const handleImportSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -1974,6 +2455,7 @@ export default function Page() {
       const demandsData = Array.isArray((parsed as any).demands) ? (parsed as any).demands : null;
       if (!nodesData || !edgesData || !demandsData) throw new Error("Missing nodes/edges/demands arrays");
       const meta = ((parsed as any).meta ?? {}) as { name?: string; favorite?: boolean };
+      const normalizedDemands = normalizeDemands(demandsData as UIDemand[]);
       const snapshot: Snapshot = {
         name:
           typeof meta.name === "string" && meta.name.trim().length > 0
@@ -1982,7 +2464,7 @@ export default function Page() {
         date: Date.now(),
         nodes: nodesData,
         edges: edgesData,
-        demands: demandsData,
+        demands: normalizedDemands,
         favorite: Boolean(meta.favorite),
       };
       if (typeof window !== "undefined") {
@@ -1996,6 +2478,31 @@ export default function Page() {
       event.target.value = "";
     }
   };
+
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName.toLowerCase();
+        if (
+          tag === "input" ||
+          tag === "textarea" ||
+          tag === "select" ||
+          target.getAttribute("contenteditable") === "true"
+        ) {
+          return;
+        }
+      }
+      if (event.key === "Delete" || event.key === "Backspace") {
+        if (multiSelectedNodeIds.length === 0 && multiSelectedEdgeIds.length === 0) return;
+        event.preventDefault();
+        handleRemoveSelection();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [multiSelectedNodeIds, multiSelectedEdgeIds, handleRemoveSelection]);
 
 
 
@@ -2041,7 +2548,43 @@ export default function Page() {
   return (
     <>
       {reportOpen && (
-        <ReportModal data={reportModalData} onClose={handleCloseReport} />
+        <ReportModal
+          data={reportModalData}
+          previewFigure={reportPreviewFigure}
+          defaultReportName={reportDefaultName}
+          onClose={handleCloseReport}
+        />
+      )}
+      {nextUpdatesOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 px-4"
+          onClick={() => setNextUpdatesOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-emerald-700">Next updates</h2>
+              <button
+                type="button"
+                className="rounded-full border border-emerald-200 px-3 py-1 text-sm text-emerald-700 transition hover:bg-emerald-50"
+                onClick={() => setNextUpdatesOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            <p className="mt-3 text-sm text-slate-600">
+              These roadmap items are currently in progress:
+            </p>
+            <ul className="mt-3 space-y-2 text-sm text-slate-700 list-disc list-inside">
+              <li>Total network cost calculation.</li>
+              <li>QKD source and detector presets for each supported protocol.</li>
+              <li>Additional protocols, including classical options such as DSKE.</li>
+              <li>Streamlined network export compatible with NetworkX workflows.</li>
+            </ul>
+          </div>
+        </div>
       )}
       <input
         ref={importInputRef}
@@ -2050,6 +2593,54 @@ export default function Page() {
         className="hidden"
         onChange={handleImportSelected}
       />
+      <div
+        className="fixed left-4 top-4 z-50"
+        onMouseEnter={() => {
+          if (nextUpdatesTimeout.current) window.clearTimeout(nextUpdatesTimeout.current);
+          setNextUpdatesHovered(true);
+        }}
+        onMouseLeave={() => {
+          nextUpdatesTimeout.current = window.setTimeout(() => setNextUpdatesHovered(false), 120);
+        }}
+      >
+        <div className="relative inline-flex">
+          <button
+            type="button"
+            onClick={() => setNextUpdatesOpen(true)}
+            className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-white px-3 py-1.5 text-sm font-semibold text-emerald-700 shadow-sm transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+          >
+            Next updates!
+          </button>
+          <div
+            className={`pointer-events-none absolute left-0 top-[calc(100%+0.5rem)] w-72 rounded-2xl border border-emerald-200 bg-white p-4 text-sm text-slate-700 shadow-lg transition-all duration-200 ${
+              nextUpdatesHovered ? "translate-y-0 opacity-100" : "-translate-y-2 opacity-0"
+            }`}
+          >
+            <div className="flex items-center justify-between text-emerald-700">
+              <span className="font-semibold uppercase tracking-wide text-xs">Up next</span>
+              <span className="text-[10px] text-emerald-500">hover to pin</span>
+            </div>
+            <ul className="mt-2 space-y-1.5">
+              <li className="flex items-start gap-2">
+                <span className="mt-1 h-1.5 w-1.5 flex-none rounded-full bg-emerald-500" />
+                <span>Total network cost calculation.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-1 h-1.5 w-1.5 flex-none rounded-full bg-emerald-500" />
+                <span>QKD source/detector presets for each protocol.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-1 h-1.5 w-1.5 flex-none rounded-full bg-emerald-500" />
+                <span>Additional protocols, including DSKE.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-1 h-1.5 w-1.5 flex-none rounded-full bg-emerald-500" />
+                <span>Network export tailored for NetworkX.</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
       <div className="relative min-h-screen overflow-hidden bg-neutral-50 text-slate-800">
         <div className="pointer-events-none absolute inset-0" />
 
@@ -2105,6 +2696,7 @@ export default function Page() {
                         setPendingDemandNodeId(null);
                         setMcResults([]);
                         setRateInfoEdgeId(null);
+                        setActiveNetworkName(null);
                       }}
                     >
                       Delete all
@@ -2125,16 +2717,36 @@ export default function Page() {
 
                   <div className="space-y-2">
                     <div className="flex items-center gap-2">
-                      <Label className="text-sm font-medium text-slate-700">Default demand volume (bit/s)</Label>
-                      <HelpBadge tip="Volume assigned to new demands." />
+                      <Label className="text-sm font-medium text-slate-700">Default demand volume</Label>
+                      <HelpBadge tip="Magnitude assigned to new demands." />
                     </div>
-                    <Input
-                      type="number"
-                      min={0}
-                      value={defaultVolume}
-                      onChange={(e) => setDefaultVolume(parseOrDefault(e.target.value || "0", 0))}
-                      className="w-32 bg-white border border-slate-200 text-slate-700"
-                    />
+                    <div className="flex items-center gap-2">
+                      <Input
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        value={defaultVolumeValue}
+                        onChange={(e) => {
+                          const next = parseOrDefault(e.target.value || "0", 0);
+                          setDefaultVolume(fromUnitValue(Math.max(0, next), defaultVolumeUnit));
+                        }}
+                        className="w-28 bg-white border border-slate-200 text-slate-700 text-right"
+                      />
+                      <select
+                        value={defaultVolumeUnit}
+                        onChange={(event) => {
+                          const nextUnit = event.target.value as VolumeUnit;
+                          setDefaultVolumeUnit(nextUnit);
+                        }}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm text-slate-700 shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-emerald-300"
+                      >
+                        {VOLUME_UNITS.map((unit) => (
+                          <option key={unit} value={unit}>
+                            {unit}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   <div className="space-y-2">
@@ -2167,8 +2779,8 @@ export default function Page() {
                     </div>
                     <div className="flex items-center gap-2 ml-4">
                       <Switch checked={routingAware} onCheckedChange={setRoutingAware} />
-                      <Label className="text-slate-700">Routing awareness</Label>
-                      <HelpBadge tip="When enabled, demands consume parallel links and can block other demands; when disabled, demands are considered sequential and may overlap on the same links." />
+                      <Label className="text-slate-700">Capacity awareness</Label>
+                      <HelpBadge tip="When enabled, demands reserve link capacity simultaneously. When disabled, demands are treated one at a time so links never saturate." />
                     </div>
                   </div>
 
@@ -2190,7 +2802,6 @@ export default function Page() {
                   <div className="rounded-2xl border border-emerald-200 bg-white/80 p-3 text-xs text-emerald-700 space-y-1">
                     <div className="flex items-center justify-between text-emerald-600">
                       <span className="font-semibold uppercase tracking-wide">Aggregate key-rate estimates</span>
-                      <span className="text-[11px] text-emerald-500">(informal approximations)</span>
                     </div>
                     <div>BB84 total: {formatRate(bb84Summary)}</div>
                     <div>TF total: {formatRate(tfSummary)}</div>
@@ -2202,33 +2813,75 @@ export default function Page() {
                 <CardHeader className="space-y-1">
                   <div className="flex items-center gap-2">
                     <CardTitle className="text-lg font-semibold tracking-wide text-slate-800">
-                      Quick shortcuts
+                      Quick presets
                     </CardTitle>
-                    <HelpBadge tip="Load template topologies or sprinkle shortcut links." />
+                    <HelpBadge tip="Load ready-made topologies to experiment quickly." />
                   </div>
                 </CardHeader>
-                <CardContent className="grid grid-cols-3 gap-2 sm:grid-cols-3 sm:gap-3 items-stretch content-end">
-                  <Button
-                    variant="secondary"
-                    onClick={() => loadPreset("ring")}
-                    className={cn("self-end justify-self-stretch", mainActionButtonClass, presetButtonStyle)}
-                  >
-                    Ring preset
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => loadPreset("grid")}
-                    className={cn("self-end justify-self-stretch", mainActionButtonClass, presetButtonStyle)}
-                  >
-                    Grid preset
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={randomShortcutEdges}
-                    className={cn("self-end justify-self-stretch", mainActionButtonClass, shortcutButtonStyle)}
-                  >
-                    Add shortcuts
-                  </Button>
+                <CardContent>
+                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-3 sm:gap-3 items-stretch content-end">
+                    <Button
+                      variant="secondary"
+                      onClick={() => loadPreset("threeDisjoint")}
+                      className={cn("self-end justify-self-stretch", mainActionButtonClass, presetButtonStyle)}
+                    >
+                      Three disjoint
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      onClick={() => loadPreset("twinField")}
+                      className={cn("self-end justify-self-stretch", mainActionButtonClass, presetButtonStyle)}
+                    >
+                      Twin-field relay
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      onClick={() => loadPreset("hybridTfBb84")}
+                      className={cn("self-end justify-self-stretch", mainActionButtonClass, presetButtonStyle)}
+                    >
+                      Hybrid TF + BB84
+                    </Button>
+
+                    <div className="col-span-3 mt-3 border-t border-dashed border-slate-200 pt-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-medium text-slate-700">Your presets</span>
+                        <span className="text-xs text-slate-500">Saved from the canvas button</span>
+                      </div>
+                      {customPresets.length === 0 ? (
+                        <p className="mt-2 text-xs text-slate-500">
+                          No presets yet. Use “Save preset” in the topology editor to capture your layout.
+                        </p>
+                      ) : (
+                        <div className="mt-2 space-y-2">
+                          {customPresets.map((preset) => (
+                            <div
+                              key={preset.id}
+                              className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-2 py-1.5 shadow-sm"
+                            >
+                              <button
+                                type="button"
+                                className="flex-1 text-left text-sm font-medium text-emerald-700 hover:underline"
+                                onClick={() => handleLoadPreset(preset)}
+                              >
+                                {preset.name}
+                                <span className="ml-2 text-[10px] text-slate-500">
+                                  {new Date(preset.date).toLocaleDateString()}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="ml-2 rounded-full border border-slate-200 p-1 text-slate-500 transition hover:border-rose-300 hover:text-rose-600"
+                                onClick={() => handleDeletePreset(preset.id)}
+                                aria-label={`Delete preset ${preset.name}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </CardContent>
               </Card>
 
@@ -2355,6 +3008,23 @@ export default function Page() {
                         <Upload className="h-4 w-4" />
                       </button>
                     </HoverHelp>
+                    <HoverHelp
+                      tip="Save the current topology as a reusable preset"
+                      placement="bottom"
+                      align="end"
+                      className="pointer-events-auto"
+                    >
+                      <button
+                        type="button"
+                        className={`${miniActionButtonClass} pointer-events-auto`}
+                        onClick={() => {
+                          setPresetName(nextPresetName());
+                          setPresetDialogOpen(true);
+                        }}
+                      >
+                        Save preset
+                      </button>
+                    </HoverHelp>
                   </div>
                   <GraphCanvas
                     nodes={nodes}
@@ -2368,8 +3038,15 @@ export default function Page() {
                     nodeDisplayMap={nodeCanvasLabelMap}
                     selectedEdgeId={selectedEdgeId}
                     selectedNodeId={selectedNodeId}
+                    selectedEdgeIds={multiEdgeSelectionSet}
+                    selectedNodeIds={multiNodeSelectionSet}
                     focusEdges={flashPathEdges ?? null}
                     onMoveNode={handleMoveNode}
+                    onMoveNodes={handleMoveNodes}
+                    onSelectionChange={handleCanvasSelection}
+                    onMoveEdgeEndpoint={handleMoveEdgeEndpoint}
+                    onAttachEdgeEndpoint={handleAttachEdgeEndpoint}
+                    animatedPath={animatedPathSegments}
                     onAddNode={(x, y) => handleAddNode(x, y, defaultTrust)}
                     onDeleteNode={handleDeleteNode}
                     onAddEdge={handleAddEdge}
@@ -2434,6 +3111,7 @@ export default function Page() {
                         onRenameNodeId={handleRenameNodeId}
                         selectedNodeId={selectedNodeId}
                         onSelectNode={handleSelectNode}
+                        displayNames={nodeCanvasLabelMap}
                       />
                     </CardContent>
                   )}
@@ -2461,6 +3139,7 @@ export default function Page() {
                         edges={edges}
                         nodes={nodes}
                         tfWarnings={tfWarnings}
+                        nodeDisplayNames={nodeCanvasLabelMap}
                         onParallelLinksChange={handleParallelLinksChange}
                         onProtocolAllocationChange={handleProtocolAllocationChange}
                         onLossChange={handleLossChange}
@@ -2549,6 +3228,26 @@ export default function Page() {
                 }}
               >
                 Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {presetDialogOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4" onClick={() => setPresetDialogOpen(false)}>
+          <div className="relative w-full max-w-sm rounded-2xl bg-white p-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="text-sm font-semibold text-slate-800">Save preset</div>
+            <div className="mt-3">
+              <Label className="text-sm text-slate-600">Name</Label>
+              <Input value={presetName} onChange={(e) => setPresetName(e.target.value)} className="mt-1" />
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button className="rounded-full border px-3 py-1" onClick={() => setPresetDialogOpen(false)}>Cancel</button>
+              <button
+                className="rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-emerald-700"
+                onClick={handleSavePresetConfirm}
+              >
+                Save preset
               </button>
             </div>
           </div>

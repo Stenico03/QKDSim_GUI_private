@@ -16,6 +16,7 @@ export type NodesPanelProps = {
   onRenameNodeId?: (oldId: string, newId: string) => void;
   selectedNodeId?: string | null;
   onSelectNode?: (id: string | null) => void;
+  displayNames?: Map<string, { primary: string; base: string }>;
 };
 
 function incidentCounts(edges: UIEdge[], demands: UIDemand[], nodeId: string) {
@@ -24,7 +25,7 @@ function incidentCounts(edges: UIEdge[], demands: UIDemand[], nodeId: string) {
   return { eCount, dCount };
 }
 
-export function NodesPanel({ nodes, edges, demands, onTrustChange, onNodeParamChange, onNodeLabelChange, onRenameNodeId, selectedNodeId, onSelectNode }: NodesPanelProps) {
+export function NodesPanel({ nodes, edges, demands, onTrustChange, onNodeParamChange, onNodeLabelChange, onRenameNodeId, selectedNodeId, onSelectNode, displayNames }: NodesPanelProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -38,28 +39,37 @@ export function NodesPanel({ nodes, edges, demands, onTrustChange, onNodeParamCh
         <div className="text-sm text-muted-foreground">Use the Node tool or the quick presets to add nodes.</div>
       )}
       {nodes.map((node) => {
+        const displayInfo = displayNames?.get(node.id);
+        const displayLabel = node.customLabel
+          ? node.label
+          : displayInfo?.primary ?? node.label ?? node.id;
+        const secondaryTag = node.customLabel ? displayInfo?.base : undefined;
         const { eCount, dCount } = incidentCounts(edges, demands, node.id);
         return (
           <div key={node.id} data-node-card={node.id} onClick={() => onSelectNode?.(node.id)} className="rounded-xl border p-3 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Name</span>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-col gap-1">
+                <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Display name</span>
                 <Input
+                  key={`${node.id}-display-${displayLabel}`}
                   type="text"
-                  defaultValue={node.id}
+                  defaultValue={displayLabel}
                   onClick={(e) => e.stopPropagation()}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       const value = (e.target as HTMLInputElement).value;
-                      if (value !== node.id) onRenameNodeId?.(node.id, value);
+                      if (value.trim() !== displayLabel) onNodeLabelChange?.(node.id, value);
                     }
                   }}
                   onBlur={(e) => {
                     const value = (e.target as HTMLInputElement).value;
-                    if (value !== node.id) onRenameNodeId?.(node.id, value);
+                    if (value.trim() !== displayLabel) onNodeLabelChange?.(node.id, value);
                   }}
-                  className="w-28"
+                  className="w-32"
                 />
+                {secondaryTag && (
+                  <span className="text-[11px] text-slate-500">Auto tag: {secondaryTag}</span>
+                )}
               </div>
               <div className="text-xs text-muted-foreground">
                 ({Math.round(node.x)}, {Math.round(node.y)})

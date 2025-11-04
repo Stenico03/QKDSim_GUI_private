@@ -72,6 +72,65 @@ function projectPointOnSegment(
   };
 }
 
+function onSegment(ax: number, ay: number, bx: number, by: number, cx: number, cy: number) {
+  return (
+    cx <= Math.max(ax, bx) + 1e-6 &&
+    cx + 1e-6 >= Math.min(ax, bx) &&
+    cy <= Math.max(ay, by) + 1e-6 &&
+    cy + 1e-6 >= Math.min(ay, by)
+  );
+}
+
+function orientation(ax: number, ay: number, bx: number, by: number, cx: number, cy: number) {
+  const value = (by - ay) * (cx - bx) - (bx - ax) * (cy - by);
+  if (Math.abs(value) < 1e-6) return 0;
+  return value > 0 ? 1 : 2;
+}
+
+function segmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+) {
+  const o1 = orientation(ax, ay, bx, by, cx, cy);
+  const o2 = orientation(ax, ay, bx, by, dx, dy);
+  const o3 = orientation(cx, cy, dx, dy, ax, ay);
+  const o4 = orientation(cx, cy, dx, dy, bx, by);
+
+  if (o1 !== o2 && o3 !== o4) return true;
+  if (o1 === 0 && onSegment(ax, ay, bx, by, cx, cy)) return true;
+  if (o2 === 0 && onSegment(ax, ay, bx, by, dx, dy)) return true;
+  if (o3 === 0 && onSegment(cx, cy, dx, dy, ax, ay)) return true;
+  if (o4 === 0 && onSegment(cx, cy, dx, dy, bx, by)) return true;
+  return false;
+}
+
+function segmentIntersectsRect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+) {
+  const within = (x: number, y: number) => x >= minX && x <= maxX && y >= minY && y <= maxY;
+  if (within(ax, ay) || within(bx, by)) return true;
+  const rectEdges: Array<[number, number, number, number]> = [
+    [minX, minY, maxX, minY],
+    [maxX, minY, maxX, maxY],
+    [maxX, maxY, minX, maxY],
+    [minX, maxY, minX, minY],
+  ];
+  return rectEdges.some(([cx, cy, dx, dy]) => segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy));
+}
+
 export type GraphCanvasProps = {
   nodes: UINode[];
   edges: UIEdge[];
@@ -83,8 +142,12 @@ export type GraphCanvasProps = {
   tfWarnings: Map<string, string>;
   selectedEdgeId: string | null;
   selectedNodeId: string | null;
+  selectedEdgeIds?: Set<string>;
+  selectedNodeIds?: Set<string>;
   focusEdges?: string[] | null;
-  onMoveNode: (nodeId: string, x: number, y: number) => void;
+  onMoveNode?: (nodeId: string, x: number, y: number) => void;
+  onMoveNodes?: (updates: Array<{ id: string; x: number; y: number }>) => void;
+  onSelectionChange?: (selection: { nodes: string[]; edges: string[] }) => void;
   onAddNode: (x: number, y: number) => void;
   onDeleteNode: (nodeId: string) => void;
   onAddEdge: (start: EdgeEndpointInput, end: EdgeEndpointInput) => void;
@@ -98,6 +161,13 @@ export type GraphCanvasProps = {
   onInsertNodeOnEdge?: (edgeId: string, x: number, y: number) => void;
   onCanvasReady?: (svg: SVGSVGElement | null) => void;
   nodeDisplayMap?: Map<string, { primary: string; base: string }>;
+  onMoveEdgeEndpoint?: (edgeId: string, endpoint: "a" | "b", x: number, y: number) => void;
+  onAttachEdgeEndpoint?: (
+    edgeId: string,
+    endpoint: "a" | "b",
+    options: { nodeId: string | null; x: number; y: number }
+  ) => void;
+  animatedPath?: Array<{ x1: number; y1: number; x2: number; y2: number }>;
 };
 
 export function GraphCanvas({
@@ -111,8 +181,12 @@ export function GraphCanvas({
   tfWarnings,
   selectedEdgeId,
   selectedNodeId,
+  selectedEdgeIds,
+  selectedNodeIds,
   focusEdges,
   onMoveNode,
+  onMoveNodes,
+  onSelectionChange,
   onAddNode,
   onDeleteNode,
   onAddEdge,
@@ -126,17 +200,31 @@ export function GraphCanvas({
   onInsertNodeOnEdge,
   onCanvasReady,
   nodeDisplayMap,
+  onMoveEdgeEndpoint,
+  onAttachEdgeEndpoint,
+  animatedPath,
 }: GraphCanvasProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const assignSvgRef = useCallback((node: SVGSVGElement | null) => {
     svgRef.current = node;
     onCanvasReady?.(node);
   }, [onCanvasReady]);
-  const [drag, setDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
+  const [drag, setDrag] = useState<{
+    start: { x: number; y: number };
+    nodes: Array<{ id: string; startX: number; startY: number }>;
+  } | null>(null);
+  const [selectionRect, setSelectionRect] = useState<{
+    origin: { x: number; y: number };
+    current: { x: number; y: number };
+  } | null>(null);
+  const [dragEndpoint, setDragEndpoint] = useState<{ edgeId: string; endpoint: "a" | "b" } | null>(null);
   const [draft, setDraft] = useState<EdgeDraft | null>(null);
   const [draftDistance, setDraftDistance] = useState<number>(0);
   const [charliePreview, setCharliePreview] = useState<{ edgeId: string; x: number; y: number } | null>(null);
   const [camera, setCamera] = useState<{ x: number; y: number; scale: number }>({ x: 0, y: 0, scale: 1 });
+  const [pathAnimationProgress, setPathAnimationProgress] = useState(0);
+  const pathAnimationFrameRef = useRef<number | null>(null);
+  const pathAnimationTimestampRef = useRef<number | null>(null);
 
   const toGraphPoint = useCallback(
     (point: { x: number; y: number }) => ({
@@ -234,11 +322,53 @@ export function GraphCanvas({
     }));
   }, [focusEdges, edges, clampPan]);
 
+  useEffect(() => {
+    if (mode !== "select" && selectionRect) {
+      setSelectionRect(null);
+    }
+  }, [mode, selectionRect]);
+
+  useEffect(() => {
+    if (mode !== "move" && dragEndpoint) {
+      setDragEndpoint(null);
+    }
+  }, [mode, dragEndpoint]);
+
+  useEffect(() => {
+    if (!animatedPath || animatedPath.length === 0) {
+      if (pathAnimationFrameRef.current) {
+        cancelAnimationFrame(pathAnimationFrameRef.current);
+      }
+      pathAnimationFrameRef.current = null;
+      pathAnimationTimestampRef.current = null;
+      setPathAnimationProgress(0);
+      return;
+    }
+    const step = (timestamp: number) => {
+      if (pathAnimationTimestampRef.current === null) {
+        pathAnimationTimestampRef.current = timestamp;
+      }
+      const delta = timestamp - pathAnimationTimestampRef.current;
+      pathAnimationTimestampRef.current = timestamp;
+      const duration = 2200;
+      setPathAnimationProgress((prev) => (prev + delta / duration) % 1);
+      pathAnimationFrameRef.current = requestAnimationFrame(step);
+    };
+    pathAnimationFrameRef.current = requestAnimationFrame(step);
+    return () => {
+      if (pathAnimationFrameRef.current) {
+        cancelAnimationFrame(pathAnimationFrameRef.current);
+      }
+      pathAnimationFrameRef.current = null;
+      pathAnimationTimestampRef.current = null;
+    };
+  }, [animatedPath]);
+
   const handleMouseDown = (event: React.MouseEvent<SVGSVGElement>) => {
     if (!svgRef.current) return;
     const point = getRelativePoint(svgRef.current, event.clientX, event.clientY);
     const graphPoint = toGraphPoint(point);
-  const targetNode = findNodeAtPoint(nodes, graphPoint);
+    const targetNode = findNodeAtPoint(nodes, graphPoint);
 
     if (mode === "addCharlie") {
       if (charliePreview) {
@@ -252,7 +382,13 @@ export function GraphCanvas({
     }
 
     if (mode === "move" && targetNode) {
-      setDrag({ id: targetNode.id, dx: targetNode.x - graphPoint.x, dy: targetNode.y - graphPoint.y });
+      const selection = selectedNodeIds ?? new Set<string>();
+      const useGroup = selection.has(targetNode.id) && selection.size > 1;
+      const nodesToDrag = useGroup ? nodes.filter((node) => selection.has(node.id)) : [targetNode];
+      setDrag({
+        start: graphPoint,
+        nodes: nodesToDrag.map((node) => ({ id: node.id, startX: node.x, startY: node.y })),
+      });
       return;
     }
     if (mode === "delete" && targetNode) {
@@ -288,8 +424,12 @@ export function GraphCanvas({
 
     // Only run selection when explicitly in Select mode
     if (mode === "select") {
-      if (targetNode) onSelectNode?.(targetNode.id);
-      else onSelectNode?.(null);
+      if (targetNode) {
+        onSelectNode?.(targetNode.id);
+        return;
+      }
+      setSelectionRect({ origin: graphPoint, current: graphPoint });
+      onSelectNode?.(null);
       onSelectEdge?.(null);
     }
   };
@@ -298,6 +438,15 @@ export function GraphCanvas({
     if (!svgRef.current) return;
     const point = getRelativePoint(svgRef.current, event.clientX, event.clientY);
     const graphPoint = toGraphPoint(point);
+
+    if (selectionRect) {
+      setSelectionRect((prev) => (prev ? { ...prev, current: graphPoint } : prev));
+    }
+
+    if (dragEndpoint) {
+      onMoveEdgeEndpoint?.(dragEndpoint.edgeId, dragEndpoint.endpoint, graphPoint.x, graphPoint.y);
+      return;
+    }
 
     if (mode === "addCharlie") {
       let closest: { edgeId: string; x: number; y: number; dist: number } | null = null;
@@ -317,7 +466,18 @@ export function GraphCanvas({
     if (charliePreview) setCharliePreview(null);
 
     if (drag) {
-      onMoveNode(drag.id, graphPoint.x + drag.dx, graphPoint.y + drag.dy);
+      const deltaX = graphPoint.x - drag.start.x;
+      const deltaY = graphPoint.y - drag.start.y;
+      const updates = drag.nodes.map((item) => ({
+        id: item.id,
+        x: item.startX + deltaX,
+        y: item.startY + deltaY,
+      }));
+      if (onMoveNodes) {
+        onMoveNodes(updates);
+      } else if (onMoveNode) {
+        updates.forEach((update) => onMoveNode(update.id, update.x, update.y));
+      }
       return;
     }
     if (draft) {
@@ -332,11 +492,44 @@ export function GraphCanvas({
     if (!svgRef.current) {
       setDrag(null);
       setDraft(null);
+      setSelectionRect(null);
+      setDragEndpoint(null);
       return;
     }
     const point = getRelativePoint(svgRef.current, event.clientX, event.clientY);
     const graphPoint = toGraphPoint(point);
     const targetNode = findNodeAtPoint(nodes, graphPoint);
+
+    if (dragEndpoint) {
+      const { edgeId, endpoint } = dragEndpoint;
+      setDragEndpoint(null);
+      const attachmentNodeId = targetNode ? targetNode.id : null;
+      onAttachEdgeEndpoint?.(edgeId, endpoint, {
+        nodeId: attachmentNodeId,
+        x: graphPoint.x,
+        y: graphPoint.y,
+      });
+      return;
+    }
+
+    if (selectionRect) {
+      const rect = { ...selectionRect, current: graphPoint };
+      setSelectionRect(null);
+      const minX = Math.min(rect.origin.x, rect.current.x);
+      const maxX = Math.max(rect.origin.x, rect.current.x);
+      const minY = Math.min(rect.origin.y, rect.current.y);
+      const maxY = Math.max(rect.origin.y, rect.current.y);
+      const within = (x: number, y: number) => x >= minX && x <= maxX && y >= minY && y <= maxY;
+      const selectedNodes = nodes.filter((node) => within(node.x, node.y)).map((node) => node.id);
+      const selectedEdges = edges
+        .filter((edge) =>
+          segmentIntersectsRect(edge.a.x, edge.a.y, edge.b.x, edge.b.y, minX, minY, maxX, maxY)
+        )
+        .map((edge) => edge.id);
+      onSelectionChange?.({ nodes: selectedNodes, edges: selectedEdges });
+      setDrag(null);
+      return;
+    }
 
     if (drag) {
       setDrag(null);
@@ -356,6 +549,75 @@ export function GraphCanvas({
       setDraftDistance(0);
     }
   };
+
+  const selectionOverlay = useMemo(() => {
+    if (!selectionRect) return null;
+    const minX = Math.min(selectionRect.origin.x, selectionRect.current.x);
+    const minY = Math.min(selectionRect.origin.y, selectionRect.current.y);
+    const width = Math.abs(selectionRect.current.x - selectionRect.origin.x);
+    const height = Math.abs(selectionRect.current.y - selectionRect.origin.y);
+    if (width < 2 && height < 2) return null;
+    return (
+      <rect
+        x={minX}
+        y={minY}
+        width={width}
+        height={height}
+        fill="rgba(37,99,235,0.12)"
+        stroke="#2563eb"
+        strokeWidth={1 / camera.scale}
+        strokeDasharray="6 4"
+        pointerEvents="none"
+      />
+    );
+  }, [selectionRect, camera.scale]);
+
+  const animatedPathElement = useMemo(() => {
+    if (!animatedPath || animatedPath.length === 0) return null;
+    const segmentLengths = animatedPath.map((segment) =>
+      Math.hypot(segment.x2 - segment.x1, segment.y2 - segment.y1)
+    );
+    const totalLength = segmentLengths.reduce((sum, length) => sum + length, 0);
+    if (totalLength === 0) return null;
+    const travel = (pathAnimationProgress % 1) * totalLength;
+    let accumulated = 0;
+    let currentX = animatedPath[0].x1;
+    let currentY = animatedPath[0].y1;
+    for (let i = 0; i < animatedPath.length; i += 1) {
+      const length = segmentLengths[i];
+      if (travel <= accumulated + length) {
+        const ratio = length === 0 ? 0 : (travel - accumulated) / length;
+        const segment = animatedPath[i];
+        currentX = segment.x1 + (segment.x2 - segment.x1) * ratio;
+        currentY = segment.y1 + (segment.y2 - segment.y1) * ratio;
+        break;
+      }
+      accumulated += length;
+      if (i === animatedPath.length - 1) {
+        currentX = animatedPath[i].x2;
+        currentY = animatedPath[i].y2;
+      }
+    }
+    return (
+      <g pointerEvents="none">
+        {animatedPath.map((segment, index) => (
+          <line
+            key={`animated-path-${index}`}
+            x1={segment.x1}
+            y1={segment.y1}
+            x2={segment.x2}
+            y2={segment.y2}
+            stroke="#1d4ed8"
+            strokeWidth={2.4}
+            strokeLinecap="round"
+            strokeOpacity={0.35}
+          />
+        ))}
+        <circle cx={currentX} cy={currentY} r={5} fill="#60a5fa" opacity={0.9} />
+        <circle cx={currentX} cy={currentY} r={9} fill="#93c5fd" opacity={0.35} />
+      </g>
+    );
+  }, [animatedPath, pathAnimationProgress]);
 
   useEffect(() => {
     if (mode !== "addEdge") {
@@ -424,7 +686,9 @@ export function GraphCanvas({
         <g transform={`translate(${camera.x} ${camera.y}) scale(${camera.scale})`}>
           {edges.map((edge) => {
             const highlighted = highlightEdges.has(edge.id);
-            const isSelected = selectedEdgeId === edge.id;
+            const isSelected = Boolean(
+              (selectedEdgeIds && selectedEdgeIds.has(edge.id)) || selectedEdgeId === edge.id
+            );
             const strokeColor = highlighted
               ? edgeColorMap.get(edge.id) ?? "var(--emerald-600)"
               : edge.failed
@@ -502,6 +766,10 @@ export function GraphCanvas({
             );
           })}
 
+          {selectionOverlay}
+
+          {animatedPathElement}
+
           {charliePreview && (
             <g pointerEvents="none">
               <circle
@@ -527,9 +795,14 @@ export function GraphCanvas({
                     cy={point.y}
                     r={HANDLE_RADIUS + 6}
                     fill="transparent"
-                    className="cursor-pointer"
-                    onMouseDown={(ev) => ev.stopPropagation()}
-                    onClick={(ev) => {
+                    className="cursor-grab"
+                    onMouseDown={(ev) => {
+                      ev.stopPropagation();
+                      if (mode === "move") {
+                        setDragEndpoint({ edgeId: edge.id, endpoint });
+                      }
+                    }}
+                    onDoubleClick={(ev) => {
                       ev.stopPropagation();
                       onCreateNodeFromEdge(edge.id, endpoint);
                     }}
@@ -542,7 +815,9 @@ export function GraphCanvas({
           {/* Removed demand markers above nodes for a cleaner look */}
 
           {nodes.map((node) => {
-            const nodeSelected = selectedNodeId === node.id;
+            const nodeSelected = Boolean(
+              (selectedNodeIds && selectedNodeIds.has(node.id)) || selectedNodeId === node.id
+            );
             const displayInfo = nodeDisplayMap?.get(node.id);
             const fallbackBase = node.label ?? node.id;
             const primaryLabel = displayInfo?.primary ?? fallbackBase;

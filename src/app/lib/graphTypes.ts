@@ -5,6 +5,18 @@
  */
 export type TrustLevel = "T" | "UT";
 
+/** Supported units for demand volume entry. Stored order matches UI preference. */
+export type VolumeUnit = "bit/s" | "kbit/s" | "Mbit/s" | "Gbit/s";
+
+export const VOLUME_UNITS: VolumeUnit[] = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"];
+
+export const VOLUME_UNIT_FACTORS: Record<VolumeUnit, number> = {
+  "bit/s": 1,
+  "kbit/s": 1_000,
+  "Mbit/s": 1_000_000,
+  "Gbit/s": 1_000_000_000,
+} as const;
+
 /**
  * Tunable physical / device parameters attached to each node.
  * These feed into the simplified key rate models in rates.ts.
@@ -96,6 +108,8 @@ export type UIDemand = {
   t: string; 
   /** Requested key volume (abstract units, used for capacity allocation). */
   volume: number;
+  /** Preferred display unit for the operator; volume is stored in base units (bit/s). */
+  volumeUnit: VolumeUnit;
   selectedPathIndex?: number; // Index of chosen disjoint path (if set)
 };
 

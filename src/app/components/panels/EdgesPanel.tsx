@@ -21,6 +21,7 @@ export type EdgesPanelProps = {
   onCreateNode: (edgeId: string, endpoint: "a" | "b") => void;
   onOpenRateInfo: (edgeId: string) => void;
   onSelectEdge: (edgeId: string) => void;
+  nodeDisplayNames?: Map<string, { primary: string; base: string }>;
 };
 
 function getNode(nodes: UINode[], nodeId: string | null) {
@@ -41,6 +42,7 @@ export function EdgesPanel({
   onCreateNode,
   onOpenRateInfo,
   onSelectEdge,
+  nodeDisplayNames,
 }: EdgesPanelProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const handleFocus = (event: React.FocusEvent<HTMLInputElement>) => event.target.select();
@@ -64,13 +66,12 @@ export function EdgesPanel({
         const tfPerLink = computeTfRatePerLink(edge, aNode ?? undefined, bNode ?? undefined, !warning);
         const hasMissingNode = !edge.a.nodeId || !edge.b.nodeId;
         const selected = selectedEdgeId === edge.id;
-        const endpointLabels = (() => {
-          const labels = [aNode?.label ?? "(x)", bNode?.label ?? "(x)"];
-          if (edge.a.nodeId && edge.b.nodeId) {
-            labels.sort((lhs, rhs) => lhs.localeCompare(rhs, undefined, { numeric: true, sensitivity: "base" }));
-          }
-          return labels.join(" · ");
-        })();
+        const labelForNode = (node: UINode | null) => {
+          if (!node) return "(x)";
+          const display = nodeDisplayNames?.get(node.id)?.primary;
+          return display ?? node.label ?? node.id;
+        };
+        const endpointLabels = `${labelForNode(aNode)} · ${labelForNode(bNode)}`;
 
         return (
           <div

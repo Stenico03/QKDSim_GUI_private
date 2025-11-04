@@ -1,10 +1,9 @@
 "use client";
 
 import React from "react";
-import { UIDemand } from "../../lib/graphTypes";
+import { UIDemand, VolumeUnit, VOLUME_UNIT_FACTORS, VOLUME_UNITS } from "../../lib/graphTypes";
 import { ActionWrap } from "../ui/HelpBadge";
 import NumericInput from "../ui/NumericInput";
-import { parseOrDefault } from "../../lib/graphUtils";
 import { formatRate } from "../../lib/rates";
 
 export type DemandRouteSegment = {
@@ -45,7 +44,7 @@ export type DemandsPanelProps = {
   nodeLabels: Map<string, string>;
   onSelectDemand: (id: string) => void;
   onRemoveDemand: (id: string) => void;
-  onVolumeChange: (id: string, volume: number) => void;
+  onVolumeChange: (id: string, value: number, unit: VolumeUnit) => void;
   onTryAlternatePath?: (demandId: string) => void;
   onIncreaseLinks?: (edgeId: string, extra: number) => void;
   routingAware?: boolean;
@@ -81,6 +80,12 @@ export function DemandsPanel({ demands, stats, selectedDemandId, nodeLabels, onS
         const tLabel = nodeLabels.get(d.t) ?? d.t;
         const suggestion = stat?.suggestion;
         const reason = stat?.reason;
+        const unit = d.volumeUnit ?? "bit/s";
+        const factor = VOLUME_UNIT_FACTORS[unit] ?? 1;
+        const rawDisplayVolume = factor > 0 ? d.volume / factor : d.volume;
+        const displayVolume = Number.isFinite(rawDisplayVolume) ? rawDisplayVolume : 0;
+        const needLabel = `${displayVolume.toFixed(2)} ${unit}`;
+        const resolveLabel = (id: string) => nodeLabels.get(id) ?? id;
 
         const statusClass = stat
           ? meetsVolume
@@ -94,18 +99,16 @@ export function DemandsPanel({ demands, stats, selectedDemandId, nodeLabels, onS
             onClick={() => onSelectDemand(d.id)}
             className={`flex flex-col gap-3 rounded-2xl border p-3 text-sm transition cursor-pointer ${statusClass} ${selected ? "ring-2 ring-emerald-400/70" : ""}`}
           >
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="h-3 w-3 rounded-full" style={{ backgroundColor: `hsl(${(i * 137.508) % 360} 70% 45%)` }} />
-              <div>
-                {d.id}: <b>{sLabel}</b> → <b>{tLabel}</b>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div
+                  className="h-3 w-3 rounded-full"
+                  style={{ backgroundColor: `hsl(${(i * 137.508) % 360} 70% 45%)` }}
+                />
+                <div>
+                  {d.id}: <b>{sLabel}</b> → <b>{tLabel}</b>
+                </div>
               </div>
-              <span
-                className={`rounded-full px-2 py-0.5 text-xs ${
-                  stat?.ok ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"
-                }`}
-              >
-                min-cut = {stat?.k ?? "-"}
-              </span>
               <span
                 className={`rounded-full px-2 py-0.5 text-xs ${
                   meetsVolume ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"
@@ -113,27 +116,46 @@ export function DemandsPanel({ demands, stats, selectedDemandId, nodeLabels, onS
               >
                 {meetsVolume ? "Satisfied" : "Unsatisfied"}
               </span>
-              {/* Path badge removed from header; kept only in Route card header below */}
             </div>
 
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div className="text-xs text-slate-600">
-                Delivered: <b>{rateLabel}</b> · Need: <b>{d.volume.toFixed(1)} bit/s</b>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between sm:gap-3">
+              <div className="space-y-1 text-xs text-slate-600">
+                <div>
+                  Delivered: <b>{rateLabel}</b>
+                </div>
+                <div>
+                  Need: <b>{needLabel}</b>
+                </div>
               </div>
-              <div className="flex items-center gap-1">
-                <span className="text-xs uppercase tracking-wide text-slate-500">bit/s</span>
-                <ActionWrap tip="Demand volume (bit/s)." badgePlacement="top-right">
+              <div className="flex flex-wrap items-center gap-2">
+                <ActionWrap tip="Requested volume magnitude." badgePlacement="top-right">
                   <NumericInput
                     min={0}
-                    value={d.volume}
-                    onChange={(v) => onVolumeChange(d.id, v)}
+                    value={displayVolume}
+                    onChange={(v) => onVolumeChange(d.id, v, unit)}
                     onFocus={(e) => {
                       e.stopPropagation();
                       handleFocus(e);
                     }}
-                    className="w-24 bg-white border border-slate-200 text-slate-700"
+                    className="w-20 bg-white border border-slate-200 text-slate-700 text-right"
                   />
                 </ActionWrap>
+                <select
+                  value={unit}
+                  onChange={(event) => {
+                    event.stopPropagation();
+                    const nextUnit = event.target.value as VolumeUnit;
+                    const normalized = VOLUME_UNIT_FACTORS[nextUnit] ? d.volume / VOLUME_UNIT_FACTORS[nextUnit] : d.volume;
+                    onVolumeChange(d.id, normalized, nextUnit);
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-emerald-300"
+                >
+                  {VOLUME_UNITS.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
               </div>
               <button
                 type="button"
@@ -205,7 +227,7 @@ export function DemandsPanel({ demands, stats, selectedDemandId, nodeLabels, onS
                 <ul className="mt-1 space-y-1">
                   {stat.route.map((segment, idx) => (
                     <li key={`${segment.edgeId}-${idx}`}>
-                      {directionLabel(segment.direction)} {segment.from} → {segment.to} ({segment.edgeId})
+                      {directionLabel(segment.direction)} {resolveLabel(segment.from)} → {resolveLabel(segment.to)} ({segment.edgeId})
                     </li>
                   ))}
                 </ul>

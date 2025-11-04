@@ -1,20 +1,69 @@
 "use client";
 
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ReportData } from "../lib/reportData";
+
+type PreviewFigure = { src: string; width: number; height: number };
 
 export type ReportModalProps = {
   data: ReportData;
+  previewFigure?: PreviewFigure | null;
+  defaultReportName: string;
   onClose: () => void;
 };
 
-export function ReportModal({ data, onClose }: ReportModalProps) {
+export function ReportModal({ data, previewFigure, defaultReportName, onClose }: ReportModalProps) {
+  const figurePreview = useMemo<PreviewFigure | null>(() => {
+    if (previewFigure) return previewFigure;
+    if (data.networkFigure) {
+      return {
+        src: data.networkFigure.dataUrl,
+        width: data.networkFigure.width,
+        height: data.networkFigure.height,
+      };
+    }
+    return null;
+  }, [previewFigure, data.networkFigure]);
+
+  const [toastMessage, setToastMessage] = useState("");
+  const [toastVisible, setToastVisible] = useState(false);
+  const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
+  const [pendingReportName, setPendingReportName] = useState(defaultReportName);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    setToastVisible(true);
+    const hideId = window.setTimeout(() => setToastVisible(false), 1600);
+    const clearId = window.setTimeout(() => setToastMessage(""), 2100);
+    return () => {
+      window.clearTimeout(hideId);
+      window.clearTimeout(clearId);
+    };
+  }, [toastMessage]);
+  const ensurePdfFilename = useCallback(
+    (rawName: string) => {
+      const fallback = defaultReportName.trim().length > 0 ? defaultReportName : "Report Network-1";
+      const safeBase = (rawName || fallback)
+        .trim()
+        .replace(/[\\/:*?"<>|]+/g, "-")
+        .replace(/\s+/g, " ")
+        .trim();
+      const base = safeBase.length > 0 ? safeBase : fallback;
+      return base.toLowerCase().endsWith(".pdf") ? base : `${base}.pdf`;
+    },
+    [defaultReportName]
+  );
+  useEffect(() => {
+    if (pdfDialogOpen) {
+      setPendingReportName(defaultReportName);
+    }
+  }, [pdfDialogOpen, defaultReportName]);
   const demandSummaryRows = useMemo(
     () =>
       data.demands.map((entry) => ({
         id: entry.id,
-        firstId: entry.sourceId,
-        secondId: entry.targetId,
+        sourceName: entry.source,
+        targetName: entry.target,
         totalDistanceLabel:
           entry.routeLengthKm != null ? entry.routeLengthKm.toFixed(2) : "n/a",
         totalLossLabel:
@@ -31,8 +80,8 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
     () =>
       data.demands.map((entry) => ({
         id: entry.id,
-        firstId: entry.sourceId,
-        secondId: entry.targetId,
+        sourceName: entry.source,
+        targetName: entry.target,
         route: entry.routeLabel ?? "(no routed path)",
         distanceLabel:
           entry.routeLengthKm != null ? entry.routeLengthKm.toFixed(2) : "n/a",
@@ -40,8 +89,10 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
     [data.demands]
   );
 
-  const downloadPdf = useCallback(async () => {
+  const downloadPdf = useCallback(async (requestedName: string) => {
     if (typeof window === "undefined") return;
+    const filename = ensurePdfFilename(requestedName);
+    const reportTitle = filename.replace(/\.pdf$/i, "");
     const { default: jsPDF } = await import("jspdf");
 
     const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
@@ -70,7 +121,9 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
       ensureSpace(lineHeight * 2.6);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(size);
+      doc.setTextColor(16, 95, 68);
       doc.text(text, pageWidth / 2, cursorY, { align: "center" });
+      doc.setTextColor(28, 30, 33);
       cursorY += lineHeight * 2;
     };
 
@@ -80,9 +133,11 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
       ensureSpace(height);
       doc.setFont("helvetica", "");
       doc.setFontSize(11);
+      doc.setTextColor(55, 65, 81);
       lines.forEach((line, idx) => {
         doc.text(line, marginX, cursorY + lineHeight * idx);
       });
+      doc.setTextColor(28, 30, 33);
       cursorY += height;
     };
 
@@ -92,9 +147,13 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
         const lines = doc.splitTextToSize(`• ${item}`, contentWidth);
         const height = lines.length * lineHeight;
         ensureSpace(height);
+        doc.setFont("helvetica", "");
+        doc.setFontSize(10);
+        doc.setTextColor(71, 85, 105);
         lines.forEach((line, idx) => {
           doc.text(line, marginX, cursorY + lineHeight * idx);
         });
+        doc.setTextColor(28, 30, 33);
         cursorY += height;
       });
       cursorY += lineHeight / 2;
@@ -125,35 +184,61 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
         return [...acc, prev];
       }, []);
 
-      const renderRow = (cells: string[], isHeader = false) => {
-        const fontStyle = isHeader ? "bold" : "";
+      const renderRow = (
+        cells: string[],
+        { header = false, index = 0 }: { header?: boolean; index?: number } = {}
+      ) => {
+        const fontStyle = header ? "bold" : "";
         doc.setFont("helvetica", fontStyle);
-        doc.setFontSize(isHeader ? 11 : 9);
+        doc.setFontSize(header ? 11 : 10);
         const cellLines = cells.map((cell, idx) =>
-          doc.splitTextToSize(cell ?? "", widths[idx] - 6)
+          doc.splitTextToSize(cell ?? "", Math.max(10, widths[idx] - 8))
         );
         const maxLines = Math.max(1, ...cellLines.map((lines) => lines.length));
-        const rowHeight = maxLines * lineHeight + 6;
+        const basePadding = header ? 12 : 10;
+        const rowHeight = maxLines * lineHeight + basePadding;
         ensureSpace(rowHeight);
+
+        if (header) {
+          doc.setFillColor(231, 247, 239);
+          doc.rect(marginX, cursorY, contentWidth, rowHeight, "F");
+          doc.setTextColor(14, 116, 74);
+        } else if (index % 2 === 0) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(marginX, cursorY, contentWidth, rowHeight, "F");
+          doc.setTextColor(28, 30, 33);
+        } else {
+          doc.setTextColor(28, 30, 33);
+        }
+
         cellLines.forEach((lines, idx) => {
           lines.forEach((line, lineIdx) => {
+            const yOffset = basePadding / 2 + lineHeight * (lineIdx + 1);
             doc.text(
               line,
-              marginX + offsets[idx] + 3,
-              cursorY + lineHeight * (lineIdx + 1)
+              marginX + offsets[idx] + 4,
+              cursorY + yOffset
             );
           });
         });
+
         cursorY += rowHeight;
       };
 
-      renderRow(headers, true);
-      rows.forEach((row) => renderRow(row));
+      renderRow(headers, { header: true });
+      rows.forEach((row, idx) => renderRow(row, { index: idx }));
       cursorY += lineHeight / 2;
+      doc.setTextColor(28, 30, 33);
     };
 
     // Title page
-    addTitle("QKD-Tres Simulation Report", 22);
+    doc.setProperties({
+      title: reportTitle,
+      subject: "QKD network simulation summary",
+      creator: "QKD-Tres",
+    });
+
+    addTitle(reportTitle, 22);
     doc.setFont("helvetica", "");
     doc.setFontSize(12);
     doc.text(
@@ -193,26 +278,30 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
     // Section 1 – Network figure & legend
     startSection("QKD Network Figure", 1, () => {
       addParagraph(
-        "The first section displays the network topology information and summarises the node composition of the scenario. The legend mirrors the legacy report: trusted nodes act as clients or relays, untrusted nodes correspond to TF-compatible Charlies."
+        "This section records the network snapshot captured at report generation time and summarises the associated node composition."
       );
-      if (data.networkFigure?.dataUrl) {
-        const fig = data.networkFigure;
+      const figureSrc = data.networkFigure?.dataUrl ?? figurePreview?.src ?? null;
+      if (figureSrc) {
+        const figWidth = figurePreview?.width ?? data.networkFigure?.width ?? 1200;
+        const figHeight = figurePreview?.height ?? data.networkFigure?.height ?? 800;
         const targetWidth = contentWidth;
-        const ratio = fig.width > 0 ? fig.height / fig.width : 0.6;
+        const ratio = figWidth > 0 ? figHeight / figWidth : 0.6;
         const targetHeight = targetWidth * (ratio || 0.6);
         ensureSpace(targetHeight + lineHeight / 2);
-        doc.addImage(fig.dataUrl, "PNG", marginX, cursorY, targetWidth, targetHeight);
+        const format = figureSrc.startsWith("data:image/png")
+          ? "PNG"
+          : figureSrc.startsWith("data:image/jpeg")
+          ? "JPEG"
+          : "PNG";
+        doc.addImage(figureSrc, format, marginX, cursorY, targetWidth, targetHeight);
         cursorY += targetHeight + lineHeight / 2;
+      } else {
+        addParagraph("Canvas snapshot unavailable in this session.");
       }
       addTable(
         ["Metric", "Value"],
         data.networkSummaryRows.map((row) => [row.label, row.value]),
         [0.45, 0.55]
-      );
-      addParagraph(
-        data.networkFigure?.dataUrl
-          ? "Topology image exported directly from the canvas at report time."
-          : "The current GUI does not export the canvas snapshot automatically. Capture the canvas manually if the figure is required alongside this table."
       );
     });
 
@@ -223,8 +312,8 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
       );
       addTable(
         [
-          "First Node's ID",
-          "Second Node's ID",
+          "Source node",
+          "Target node",
           "Total Distance (km)",
           "Total Channel Loss (dB)",
           "Delivered Key Rate (bit/s)",
@@ -233,8 +322,8 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
           "t-robust",
         ],
         demandSummaryRows.map((row) => [
-          row.firstId,
-          row.secondId,
+          row.sourceName,
+          row.targetName,
           row.totalDistanceLabel,
           row.totalLossLabel,
           row.delivered,
@@ -242,7 +331,7 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
           row.limiting,
           row.robustness,
         ]),
-        [0.1, 0.1, 0.13, 0.13, 0.16, 0.14, 0.18, 0.06]
+        [0.18, 0.18, 0.12, 0.12, 0.14, 0.14, 0.09, 0.03]
       );
       addBulletList(data.resultsFootnotes);
       addParagraph(
@@ -250,18 +339,18 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
       );
       addTable(
         [
-          "First Node's ID",
-          "Second Node's ID",
+          "Source node",
+          "Target node",
           "Rate-Determining Path(s)",
           "Total Distance (km)",
         ],
         demandPathRows.map((row) => [
-          row.firstId,
-          row.secondId,
+          row.sourceName,
+          row.targetName,
           row.route,
           row.distanceLabel,
         ]),
-        [0.15, 0.15, 0.5, 0.2]
+        [0.25, 0.25, 0.35, 0.15]
       );
       addParagraph("How to interpret the path notation:");
       addBulletList(data.pathGuidance);
@@ -285,7 +374,7 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
         data.edges.map((edge) => [
           `${edge.id}   ${edge.label}`,
           edge.lengthKm.toFixed(2),
-          `${edge.parallel} (B:${edge.bb84Links}/T:${edge.tfLinks})`,
+          `${edge.parallel} (BB:${edge.bb84Links}/TF:${edge.tfLinks})`,
           edge.bb84Label,
           edge.tfLabel,
           `${edge.channelLoss.toFixed(3)} dB/km + ${edge.additionalLoss.toFixed(2)} dB`,
@@ -359,10 +448,34 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
       cursorY += lineHeight;
     });
 
-    doc.save(
-      `qkd-tres-report-${data.summary.generatedAtIso.replace(/[:T]/g, "-").slice(0, 19)}.pdf`
-    );
-  }, [data, demandPathRows, demandSummaryRows]);
+    const tauri = typeof window !== "undefined" ? (window as any).__TAURI__ : undefined;
+    const invokeFn = typeof tauri?.invoke === "function"
+      ? tauri.invoke.bind(tauri)
+      : typeof tauri?.core?.invoke === "function"
+        ? tauri.core.invoke.bind(tauri.core)
+        : undefined;
+
+    if (invokeFn) {
+      try {
+        const arrayBuffer = doc.output("arraybuffer") as ArrayBuffer;
+        const bytes = Array.from(new Uint8Array(arrayBuffer));
+        const saved = (await invokeFn("save_pdf_to_project_dir", {
+          fileName: filename,
+          file_name: filename,
+          bytes,
+        })) as string | undefined;
+        if (saved) {
+          setToastMessage(`Saved ${filename}`);
+          return;
+        }
+      } catch (error) {
+        console.warn("Tauri save dialog failed", error);
+      }
+    }
+
+    doc.save(filename);
+    setToastMessage(`Saved ${filename}`);
+  }, [data, demandPathRows, demandSummaryRows, figurePreview, ensurePdfFilename]);
 
   return (
     <div
@@ -383,7 +496,7 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={downloadPdf}
+              onClick={() => setPdfDialogOpen(true)}
               className="rounded-full border border-emerald-200 px-4 py-2 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-50"
             >
               Download PDF
@@ -406,15 +519,15 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
                   1. QKD Network Figure
                 </h3>
                 <p className="text-xs text-slate-600">
-                  {data.networkFigure?.dataUrl
-                    ? "Topology snapshot exported from the canvas at report time together with the counts below."
-                    : "Summary of the node roles and link composition used in the current canvas. Capture the canvas manually if the topology figure is required alongside this table."}
+                  {figurePreview
+                    ? "Canvas snapshot captured when the report was generated."
+                    : "Node composition summary for the current canvas state."}
                 </p>
               </header>
-              {data.networkFigure?.dataUrl && (
+              {figurePreview && (
                 <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
                   <img
-                    src={data.networkFigure.dataUrl}
+                    src={figurePreview.src}
                     alt="Network topology snapshot"
                     className="w-full h-auto"
                   />
@@ -453,8 +566,8 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
                 <table className="min-w-full text-left text-sm">
                   <thead className="bg-slate-100 text-xs uppercase text-slate-500">
                     <tr>
-                      <th className="px-4 py-2">First Node's ID</th>
-                      <th className="px-4 py-2">Second Node's ID</th>
+                      <th className="px-4 py-2">Source node</th>
+                      <th className="px-4 py-2">Target node</th>
                       <th className="px-4 py-2">Total Distance (km)</th>
                       <th className="px-4 py-2">Total Channel Loss (dB)</th>
                       <th className="px-4 py-2">Delivered Key Rate (bit/s)</th>
@@ -466,8 +579,8 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
                   <tbody>
                     {demandSummaryRows.map((row) => (
                       <tr key={row.id} className="border-t border-slate-100">
-                        <td className="px-4 py-2 font-semibold text-slate-700">{row.firstId}</td>
-                        <td className="px-4 py-2">{row.secondId}</td>
+                        <td className="px-4 py-2 font-semibold text-slate-700">{row.sourceName}</td>
+                        <td className="px-4 py-2">{row.targetName}</td>
                         <td className="px-4 py-2">{row.totalDistanceLabel}</td>
                         <td className="px-4 py-2">{row.totalLossLabel}</td>
                         <td className="px-4 py-2">{row.delivered}</td>
@@ -493,8 +606,8 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
                 <table className="min-w-full text-left text-sm">
                   <thead className="bg-slate-100 text-xs uppercase text-slate-500">
                     <tr>
-                      <th className="px-4 py-2">First Node's ID</th>
-                      <th className="px-4 py-2">Second Node's ID</th>
+                      <th className="px-4 py-2">Source node</th>
+                      <th className="px-4 py-2">Target node</th>
                       <th className="px-4 py-2">Rate-Determining Path(s)</th>
                       <th className="px-4 py-2">Total Distance (km)</th>
                     </tr>
@@ -502,8 +615,8 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
                   <tbody>
                     {demandPathRows.map((row) => (
                       <tr key={row.id} className="border-t border-slate-100">
-                        <td className="px-4 py-2 font-semibold text-slate-700">{row.firstId}</td>
-                        <td className="px-4 py-2">{row.secondId}</td>
+                        <td className="px-4 py-2 font-semibold text-slate-700">{row.sourceName}</td>
+                        <td className="px-4 py-2">{row.targetName}</td>
                         <td className="px-4 py-2 text-slate-600">{row.route}</td>
                         <td className="px-4 py-2">{row.distanceLabel}</td>
                       </tr>
@@ -556,7 +669,7 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
                         </td>
                         <td className="px-4 py-2">{edge.lengthKm.toFixed(2)}</td>
                         <td className="px-4 py-2">
-                          {edge.parallel} (B:{edge.bb84Links}/T:{edge.tfLinks})
+                          {edge.parallel} (BB:{edge.bb84Links}/TF:{edge.tfLinks})
                         </td>
                         <td className="px-4 py-2">{edge.bb84Label}</td>
                         <td className="px-4 py-2">{edge.tfLabel}</td>
@@ -676,6 +789,55 @@ export function ReportModal({ data, onClose }: ReportModalProps) {
             </section>
           </article>
         </div>
+      </div>
+      {pdfDialogOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 px-4"
+          onClick={() => setPdfDialogOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white p-4 shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h3 className="text-sm font-semibold text-slate-800">Export PDF</h3>
+            <p className="mt-2 text-xs text-slate-600">
+              Choose a name for the report file. The <code>.pdf</code> extension will be appended automatically if missing.
+            </p>
+            <label className="mt-4 flex flex-col gap-1 text-xs font-medium text-slate-600">
+              File name
+              <input
+                type="text"
+                value={pendingReportName}
+                onChange={(event) => setPendingReportName(event.target.value)}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-700 outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+              />
+            </label>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-full border border-slate-300 px-3 py-1 text-sm text-slate-600 transition hover:bg-slate-100"
+                onClick={() => setPdfDialogOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                onClick={() => {
+                  void downloadPdf(pendingReportName);
+                  setPdfDialogOpen(false);
+                }}
+              >
+                Export
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      <div
+        className={`pointer-events-none fixed bottom-8 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-emerald-500 px-4 py-2 text-sm font-semibold text-white shadow-lg transition-opacity duration-500 ${toastMessage ? "" : "hidden"} ${toastVisible ? "opacity-100" : "opacity-0"}`}
+      >
+        {toastMessage}
       </div>
     </div>
   );

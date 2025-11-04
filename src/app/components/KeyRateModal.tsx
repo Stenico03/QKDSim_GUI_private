@@ -89,7 +89,7 @@ export function KeyRateModal({ edge, nodes, hasTfWarning, onClose }: KeyRateModa
           </button>
         </div>
 
-        <div className="mt-4 space-y-6 text-sm text-zinc-700">
+        <div className="mt-4 max-h-[65vh] space-y-6 overflow-y-auto pr-2 text-sm text-zinc-700">
           <section className="space-y-2">
             <h3 className="font-semibold text-emerald-700">Decoy‑state BB84 key rate</h3>
             <div className="rounded-2xl bg-slate-50/80 px-3 py-2 text-sm leading-relaxed text-slate-700">
@@ -100,27 +100,27 @@ export function KeyRateModal({ edge, nodes, hasTfWarning, onClose }: KeyRateModa
               Deterministic grids on (μ<sub>1</sub>, μ<sub>2</sub>, μ<sub>3</sub>) and p<sub>X</sub> supply the asymptotic yields, with the repetition rate scaling the per‑pulse secret fraction into bits per second.
             </p>
             <div className="rounded-lg border border-slate-200 bg-white/60 px-3 py-2 text-xs leading-5 text-slate-700">
-              <strong className="block text-emerald-700">Simboli usati</strong>
+              <strong className="block text-emerald-700">Symbol reference</strong>
               <ul className="ml-4 list-disc space-y-1">
-                <li>s<sub>X,0</sub>: stima dei click causati dal vuoto nel canale X (decoy linearizzati).</li>
-                <li>s<sub>X,1</sub>: stima dei click dovuti ai singoli fotoni nel canale X.</li>
-                <li>ϕ<sub>X</sub>: bound dell’errore di fase ricavato dai conteggi in base Z (ϕ<sub>X</sub> = v<sub>Z,1</sub>/s<sub>Z,1</sub>).</li>
-                <li>λ<sub>EC</sub>: leakage di correzione d’errore = n<sub>X</sub>·f<sub>EC</sub>·h₂(Q<sub>X</sub>).</li>
-                <li>n<sub>X</sub>: numero di segnali rivelati in base X dopo la griglia di intensità.</li>
-                <li>Q<sub>X</sub>: tasso di errore bit in base X = m<sub>X</sub>/n<sub>X</sub>.</li>
-                <li>h₂(·): entropia binaria in bit.</li>
-                <li>R<sub>rep</sub>: fattore di scala in Hz dato dalla media geometrica dei repetition rate dei due nodi.</li>
+                <li>s<sub>X,0</sub>: estimated vacuum clicks in the X basis (linearised decoy yields).</li>
+                <li>s<sub>X,1</sub>: estimated single-photon clicks in the X basis.</li>
+                <li>ϕ<sub>X</sub>: phase-error bound inferred from Z-basis counts (ϕ<sub>X</sub> = v<sub>Z,1</sub>/s<sub>Z,1</sub>).</li>
+                <li>λ<sub>EC</sub>: error-correction leakage = n<sub>X</sub>·f<sub>EC</sub>·h₂(Q<sub>X</sub>).</li>
+                <li>n<sub>X</sub>: detections in the X basis after intensity sampling.</li>
+                <li>Q<sub>X</sub>: bit-error rate in the X basis = m<sub>X</sub>/n<sub>X</sub>.</li>
+                <li>h₂(·): binary entropy (bits).</li>
+                <li>R<sub>rep</sub>: repetition-rate scaling factor (geometric mean of the endpoints).</li>
               </ul>
             </div>
             <div className="rounded-lg border border-slate-200 bg-white/60 px-3 py-2 text-xs leading-5 text-slate-700">
-              <strong className="block text-emerald-700">Costanti / default</strong>
+              <strong className="block text-emerald-700">Default parameters</strong>
               <ul className="ml-4 list-disc space-y-1">
-                <li>f<sub>EC</sub> = 1.16 (efficienza correzione d’errore).</li>
-                <li>e<sub>mis</sub> = 5×10<sup>−3</sup> (misalignment ottico).</li>
-                <li>ε<sub>sec</sub> = ε<sub>cor</sub> = 1×10<sup>−10</sup> (budget sicurezza/correzione per finite size).</li>
-                <li>N<sub>signals</sub> = 1×10<sup>10</sup> lanci per finestra di valutazione.</li>
-                <li>Griglia intensità: μ₁ ∈ [0.5, 1.0], μ₂ ∈ [0.05, 0.4], μ₃ ∈ [0.0, 0.08] con vincolo μ₁ &gt; μ₂ + μ₃.</li>
-                <li>p<sub>X</sub> esplorato tra 0.75 e 0.94 in funzione della trasmittanza η<sub>ch</sub>.</li>
+                <li>f<sub>EC</sub> = 1.16 (error-correction efficiency).</li>
+                <li>e<sub>mis</sub> = 5×10<sup>−3</sup> (optical misalignment).</li>
+                <li>ε<sub>sec</sub> = ε<sub>cor</sub> = 1×10<sup>−10</sup> (security and correctness budgets for finite size).</li>
+                <li>N<sub>signals</sub> = 1×10<sup>10</sup> signals per optimisation window.</li>
+                <li>Intensity grid: μ₁ ∈ [0.5, 1.0], μ₂ ∈ [0.05, 0.4], μ₃ ∈ [0.0, 0.08] with μ₁ &gt; μ₂ + μ₃.</li>
+                <li>p<sub>X</sub> scanned between 0.75 and 0.94 depending on the channel transmittance η<sub>ch</sub>.</li>
               </ul>
             </div>
             {SHOW_OPTIMIZATION_UI && (
@@ -226,25 +226,25 @@ export function KeyRateModal({ edge, nodes, hasTfWarning, onClose }: KeyRateModa
               Baseline symmetric variant with √η<sub>ch</sub> scaling and detector efficiency weighting; other literature variants remain wired in code for later toggles.
             </p>
             <div className="rounded-lg border border-slate-200 bg-white/60 px-3 py-2 text-xs leading-5 text-slate-700">
-              <strong className="block text-emerald-700">Simboli usati</strong>
+              <strong className="block text-emerald-700">Symbol reference</strong>
               <ul className="ml-4 list-disc space-y-1">
-                <li>p<sub>s</sub>: probabilità che entrambi i terminali emettano l’intensità segnale (nel caso simmetrico vale 1).</li>
-                <li>q<sub>X</sub>: guadagno in base X, cioè probabilità di click con interferenza corretta.</li>
-                <li>e<sub>X</sub>: tasso di errore bit in base X ottenuto dalle statistiche di interferenza.</li>
-                <li>e<sub>Z</sub>: bound dell’errore di fase via Eq.(8) (Grasselli 2019) usando le combinazioni multi-decoy.</li>
-                <li>h₂(·): entropia binaria in bit.</li>
-                <li>√η<sub>ch</sub>: trasmittanza per singolo braccio (η<sub>ch</sub> calcolata dalla perdita totale del link).</li>
-                <li>Rep: ritmo minimo fra le sorgenti dei due nodi, usato come scala per trasformare il tasso per impulso.</li>
+                <li>p<sub>s</sub>: probability that both terminals emit the signal intensity (equals 1 for the symmetric setup).</li>
+                <li>q<sub>X</sub>: X-basis gain, i.e. probability of a correct interference click.</li>
+                <li>e<sub>X</sub>: X-basis bit-error rate obtained from interference statistics.</li>
+                <li>e<sub>Z</sub>: phase-error bound from Eq. (8) in Grasselli 2019 using multi-decoy yields.</li>
+                <li>h₂(·): binary entropy (bits).</li>
+                <li>√η<sub>ch</sub>: per-arm transmittance (η<sub>ch</sub> derived from total link loss).</li>
+                <li>Rep: minimum repetition rate across the two nodes, used to scale the per-pulse rate.</li>
               </ul>
             </div>
             <div className="rounded-lg border border-slate-200 bg-white/60 px-3 py-2 text-xs leading-5 text-slate-700">
-              <strong className="block text-emerald-700">Costanti / default</strong>
+              <strong className="block text-emerald-700">Default parameters</strong>
               <ul className="ml-4 list-disc space-y-1">
-                <li>f<sub>EC</sub> = 1.16 (identico a BB84).</li>
-                <li>N<sub>signals</sub> = 1×10<sup>10</sup> lanci nella stima asintotica.</li>
-                <li>ε<sub>sec</sub>, ε<sub>cor</sub> = 1×10<sup>−10</sup> (utilizzati quando si abilita la variante con bound Hoeffding/Chernoff).</li>
-                <li>w (decoy “vacuum”) = 1×10<sup>−4</sup>; μ e ν scanditi su griglie 0.5→0.1 e 0.15→0.03 rispettivamente.</li>
-                <li>s (intensità segnale) scandita da 0.02 a 0.30; bracci simmetrici: t<sub>A</sub> = t<sub>B</sub> = √η<sub>ch</sub>.</li>
+                <li>f<sub>EC</sub> = 1.16 (same value used for BB84).</li>
+                <li>N<sub>signals</sub> = 1×10<sup>10</sup> pulses in the asymptotic estimate.</li>
+                <li>ε<sub>sec</sub>, ε<sub>cor</sub> = 1×10<sup>−10</sup> (applied when Hoeffding/Chernoff bounds are enabled).</li>
+                <li>w (decoy “vacuum”) = 1×10<sup>−4</sup>; μ and ν scanned over grids 0.5→0.1 and 0.15→0.03 respectively.</li>
+                <li>s (signal intensity) scanned from 0.02 to 0.30; symmetric arms assume t<sub>A</sub> = t<sub>B</sub> = √η<sub>ch</sub>.</li>
               </ul>
             </div>
             {SHOW_OPTIMIZATION_UI && (
@@ -252,7 +252,7 @@ export function KeyRateModal({ edge, nodes, hasTfWarning, onClose }: KeyRateModa
                 <label className="flex items-center gap-1">Finite‑size
                   <input type="checkbox" className="accent-emerald-600" checked={false /* placeholder to be wired */} readOnly />
                 </label>
-                <span className="text-sm text-slate-500">(UI variant selector non ancora collegato in questa versione)</span>
+                <span className="text-sm text-slate-500">(UI variant selector not wired in this release)</span>
                 <span className="text-sm text-slate-500">Engine currently supports: symmetric, Wang-2020, Grasselli-2019 and asymmetric GA variants</span>
               </div>
             )}

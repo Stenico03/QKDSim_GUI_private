@@ -1,89 +1,128 @@
 import { UIDemand, UINode, UIEdge } from "./graphTypes";
-import { createNode, createEdge, createEdgeEndpoint, uid, newNodeId } from "./graphUtils";
+import { createNode, createEdge, createEdgeEndpoint, uid } from "./graphUtils";
 
 /**
  * Predefined topology generators and id utilities.
- * ringPreset: Places nodes uniformly on a circle and connects them in a ring.
- * gridPreset: Cartesian grid with 4-neighbor connectivity.
+ * threeDisjointPreset: Three independent BB84 paths between two users.
+ * twinFieldPreset: Minimal Twin-Field example (two users via an untrusted Charlie).
+ * hybridTfBb84Preset: Parallel TF and BB84 routes between the same pair of users.
  * newEdgeId / newDemandId: Lightweight unique-ish id helpers for ad-hoc additions.
  */
 
-/** Create an n-node ring with a single demand diametrically across the ring. */
-export function ringPreset(n = 8, radius = 200) {
-  const centerX = 380;
-  const centerY = 230;
-  const nodes: UINode[] = Array.from({ length: n }, (_, i) => {
-    const angle = (2 * Math.PI * i) / n;
-    const x = centerX + radius * Math.cos(angle);
-    const y = centerY + radius * Math.sin(angle);
-    return createNode(`N${i + 1}`, x, y);
-  });
+const DEFAULT_DEMAND_VOLUME_BITS = 0.5 * 1_000_000; // 0.5 Mbit/s expressed in bit/s
 
-  const edges: UIEdge[] = Array.from({ length: n }, (_, i) => {
-    const a = nodes[i];
-    const b = nodes[(i + 1) % n];
-    return createEdge(
-      `E${i + 1}`,
-      createEdgeEndpoint({ nodeId: a.id, x: a.x, y: a.y }),
-      createEdgeEndpoint({ nodeId: b.id, x: b.x, y: b.y })
-    );
-  });
+export function threeDisjointPreset() {
+  const userA = createNode("U1", 160, 260, "T");
+  const userB = createNode("U2", 620, 260, "T");
+  const relayTop = createNode("R1", 360, 150, "T");
+  const relayMid = createNode("R2", 360, 260, "T");
+  const relayBottom = createNode("R3", 360, 370, "T");
+
+  const nodes: UINode[] = [userA, userB, relayTop, relayMid, relayBottom];
+  const edges: UIEdge[] = [
+    createEdge(
+      "E1",
+      createEdgeEndpoint({ nodeId: userA.id, x: userA.x, y: userA.y }),
+      createEdgeEndpoint({ nodeId: relayTop.id, x: relayTop.x, y: relayTop.y })
+    ),
+    createEdge(
+      "E2",
+      createEdgeEndpoint({ nodeId: relayTop.id, x: relayTop.x, y: relayTop.y }),
+      createEdgeEndpoint({ nodeId: userB.id, x: userB.x, y: userB.y })
+    ),
+    createEdge(
+      "E3",
+      createEdgeEndpoint({ nodeId: userA.id, x: userA.x, y: userA.y }),
+      createEdgeEndpoint({ nodeId: relayMid.id, x: relayMid.x, y: relayMid.y })
+    ),
+    createEdge(
+      "E4",
+      createEdgeEndpoint({ nodeId: relayMid.id, x: relayMid.x, y: relayMid.y }),
+      createEdgeEndpoint({ nodeId: userB.id, x: userB.x, y: userB.y })
+    ),
+    createEdge(
+      "E5",
+      createEdgeEndpoint({ nodeId: userA.id, x: userA.x, y: userA.y }),
+      createEdgeEndpoint({ nodeId: relayBottom.id, x: relayBottom.x, y: relayBottom.y })
+    ),
+    createEdge(
+      "E6",
+      createEdgeEndpoint({ nodeId: relayBottom.id, x: relayBottom.x, y: relayBottom.y }),
+      createEdgeEndpoint({ nodeId: userB.id, x: userB.x, y: userB.y })
+    ),
+  ];
 
   const demands: UIDemand[] = [
-    { id: "D1", s: nodes[0].id, t: nodes[Math.floor(n / 2)].id, volume: 100 },
+    { id: "D1", s: userA.id, t: userB.id, volume: DEFAULT_DEMAND_VOLUME_BITS, volumeUnit: "Mbit/s" },
   ];
 
   return { nodes, edges, demands };
 }
 
-/** Create a rows x cols rectangular grid, horizontal & vertical edges only, with two diagonal demands. */
-export function gridPreset(rows = 3, cols = 4, gap = 150) {
-  const startX = 120;
-  const startY = 90;
-  const nodes: UINode[] = [];
+export function twinFieldPreset() {
+  const userA = createNode("U1", 200, 260, "T");
+  const userB = createNode("U2", 560, 260, "T");
+  const charlie = createNode("C1", 380, 260, "UT");
 
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const id = `N${r}-${c}`;
-      const x = startX + c * gap;
-      const y = startY + r * gap;
-      nodes.push(createNode(id, x, y));
-    }
-  }
-
-  const nodeAt = (r: number, c: number) => nodes.find((n) => n.id === `N${r}-${c}`)!;
-  const edges: UIEdge[] = [];
-
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      if (c + 1 < cols) {
-        const a = nodeAt(r, c);
-        const b = nodeAt(r, c + 1);
-        edges.push(
-          createEdge(
-            `E${r}-${c}-h`,
-            createEdgeEndpoint({ nodeId: a.id, x: a.x, y: a.y }),
-            createEdgeEndpoint({ nodeId: b.id, x: b.x, y: b.y })
-          )
-        );
-      }
-      if (r + 1 < rows) {
-        const a = nodeAt(r, c);
-        const b = nodeAt(r + 1, c);
-        edges.push(
-          createEdge(
-            `E${r}-${c}-v`,
-            createEdgeEndpoint({ nodeId: a.id, x: a.x, y: a.y }),
-            createEdgeEndpoint({ nodeId: b.id, x: b.x, y: b.y })
-          )
-        );
-      }
-    }
-  }
+  const nodes: UINode[] = [userA, userB, charlie];
+  const edges: UIEdge[] = [
+    createEdge(
+      "TF1",
+      createEdgeEndpoint({ nodeId: userA.id, x: userA.x, y: userA.y }),
+      createEdgeEndpoint({ nodeId: charlie.id, x: charlie.x, y: charlie.y }),
+      { parallelLinks: 1, bb84Links: 0, tfLinks: 1 }
+    ),
+    createEdge(
+      "TF2",
+      createEdgeEndpoint({ nodeId: charlie.id, x: charlie.x, y: charlie.y }),
+      createEdgeEndpoint({ nodeId: userB.id, x: userB.x, y: userB.y }),
+      { parallelLinks: 1, bb84Links: 0, tfLinks: 1 }
+    ),
+  ];
 
   const demands: UIDemand[] = [
-    { id: "D1", s: nodeAt(0, 0).id, t: nodeAt(rows - 1, cols - 1).id, volume: 100 },
-    { id: "D2", s: nodeAt(0, cols - 1).id, t: nodeAt(rows - 1, 0).id, volume: 100 },
+    { id: "D1", s: userA.id, t: userB.id, volume: DEFAULT_DEMAND_VOLUME_BITS, volumeUnit: "Mbit/s" },
+  ];
+
+  return { nodes, edges, demands };
+}
+
+export function hybridTfBb84Preset() {
+  const userA = createNode("U1", 180, 260, "T");
+  const userB = createNode("U2", 600, 260, "T");
+  const charlie = createNode("C1", 390, 200, "UT");
+  const relay = createNode("R1", 390, 340, "T");
+
+  const nodes: UINode[] = [userA, userB, charlie, relay];
+  const edges: UIEdge[] = [
+    createEdge(
+      "TF_A",
+      createEdgeEndpoint({ nodeId: userA.id, x: userA.x, y: userA.y }),
+      createEdgeEndpoint({ nodeId: charlie.id, x: charlie.x, y: charlie.y }),
+      { parallelLinks: 1, bb84Links: 0, tfLinks: 1 }
+    ),
+    createEdge(
+      "TF_B",
+      createEdgeEndpoint({ nodeId: charlie.id, x: charlie.x, y: charlie.y }),
+      createEdgeEndpoint({ nodeId: userB.id, x: userB.x, y: userB.y }),
+      { parallelLinks: 1, bb84Links: 0, tfLinks: 1 }
+    ),
+    createEdge(
+      "BB84_A",
+      createEdgeEndpoint({ nodeId: userA.id, x: userA.x, y: userA.y }),
+      createEdgeEndpoint({ nodeId: relay.id, x: relay.x, y: relay.y }),
+      { parallelLinks: 1, bb84Links: 1, tfLinks: 0 }
+    ),
+    createEdge(
+      "BB84_B",
+      createEdgeEndpoint({ nodeId: relay.id, x: relay.x, y: relay.y }),
+      createEdgeEndpoint({ nodeId: userB.id, x: userB.x, y: userB.y }),
+      { parallelLinks: 1, bb84Links: 1, tfLinks: 0 }
+    ),
+  ];
+
+  const demands: UIDemand[] = [
+    { id: "D1", s: userA.id, t: userB.id, volume: DEFAULT_DEMAND_VOLUME_BITS, volumeUnit: "Mbit/s" },
   ];
 
   return { nodes, edges, demands };
